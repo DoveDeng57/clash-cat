@@ -158,8 +158,13 @@ export async function patchControledMihomoConfig(
 
     // 优先对运行中内核立刻进行热更新，再将完整运行配置重生成放到后台串行落盘，
     // 避免订阅解析与 JS 覆写阻塞开关响应；若 patch 触发了重启，prepareCore 已重新生成配置。
+    // Smart 分发字段内核的 PATCH /configs 尚不支持，需要走完整配置热重载 (PUT /configs)
+    const hasSmartDistributionPatch =
+      nextPatch['smart-distribution'] !== undefined ||
+      nextPatch['smart-candidate-count'] !== undefined
+
     let restarted = false
-    if (!options.skipHotPatch) {
+    if (!options.skipHotPatch && !hasSmartDistributionPatch) {
       try {
         restarted = (await patchMihomoConfig(nextPatch)) === true
       } catch (error) {
@@ -170,7 +175,14 @@ export async function patchControledMihomoConfig(
       }
     }
     if (!restarted) {
-      if (
+      if (hasSmartDistributionPatch) {
+        try {
+          await mihomoHotReloadConfig()
+        } catch (error) {
+          controledMihomoLogger.warn('Failed to hot reload after smart distribution change', error)
+          scheduleProfileRegeneration()
+        }
+      } else if (
         !options.skipHotPatch &&
         nextPatch.dns?.enable !== undefined &&
         nextConfig.dns?.enable !== wasDnsEnabled

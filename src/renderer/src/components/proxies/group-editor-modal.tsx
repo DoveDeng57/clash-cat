@@ -301,6 +301,56 @@ const GroupEditorModal: React.FC<Props> = (props) => {
                           <SelectItem key="sticky-sessions">会话保持</SelectItem>
                         </Select>
                       )}
+                      {type === 'smart' && (
+                        <>
+                          <Select
+                            size="sm"
+                            label="节点分配方式"
+                            selectedKeys={[
+                              typeof values['distribution'] === 'string'
+                                ? values['distribution']
+                                : 'inherit'
+                            ]}
+                            onSelectionChange={(keys) => {
+                              const value = String(Array.from(keys)[0])
+                              set('distribution', value === 'inherit' ? undefined : value)
+                            }}
+                          >
+                            <SelectItem key="inherit">跟随全局</SelectItem>
+                            <SelectItem key="sticky">固定</SelectItem>
+                            <SelectItem key="weighted-random">随机</SelectItem>
+                            <SelectItem key="weighted-round-robin">轮询</SelectItem>
+                          </Select>
+                          <Input
+                            size="sm"
+                            type="number"
+                            min={1}
+                            max={10}
+                            label="备选节点数"
+                            placeholder="跟随全局"
+                            value={
+                              values['candidate-count'] !== undefined
+                                ? String(values['candidate-count'])
+                                : ''
+                            }
+                            onValueChange={(v) => {
+                              const num = parseInt(v)
+                              if (Number.isNaN(num)) return
+                              set('candidate-count', num)
+                            }}
+                            onBlur={(e) => {
+                              if (!e.target.value.trim()) {
+                                set('candidate-count', undefined)
+                                return
+                              }
+                              let num = parseInt(e.target.value)
+                              if (Number.isNaN(num)) num = 3
+                              num = Math.min(10, Math.max(1, num))
+                              set('candidate-count', num)
+                            }}
+                          />
+                        </>
+                      )}
                     </div>
                     <div className="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
                       {toggle('hidden', '隐藏代理组')}

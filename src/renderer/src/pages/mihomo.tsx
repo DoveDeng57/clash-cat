@@ -58,6 +58,13 @@ import {
   DEFAULT_MIHOMO_PORTS,
   DEFAULT_MIHOMO_SKIP_AUTH_PREFIXES
 } from '../../../shared/appConfig'
+import {
+  SMART_DEFAULT_DISTRIBUTION,
+  SMART_DEFAULT_CANDIDATE_COUNT,
+  SMART_CANDIDATE_COUNT_MIN,
+  SMART_CANDIDATE_COUNT_MAX,
+  isSmartDistribution
+} from '../../../shared/smartDistribution'
 
 const CoreMap = {
   mihomo: 'mihomo.stableVersion',
@@ -147,6 +154,8 @@ const Mihomo: React.FC = () => {
     'lgbm-auto-update': lgbmAutoUpdate = false,
     'lgbm-update-interval': lgbmUpdateInterval = 72,
     'lgbm-url': lgbmUrl = '',
+    'smart-distribution': smartDistribution = SMART_DEFAULT_DISTRIBUTION,
+    'smart-candidate-count': smartCandidateCount = SMART_DEFAULT_CANDIDATE_COUNT,
     profile = {}
   } = controledMihomoConfig || {}
   const { 'store-selected': storeSelected, 'store-fake-ip': storeFakeIp } = profile
@@ -629,6 +638,54 @@ const Mihomo: React.FC = () => {
                     />
                     <span className="text-default-500">MB</span>
                   </div>
+                </SettingItem>
+
+                <SettingItem title={t('mihomo.smartDistribution')} divider>
+                  <Select
+                    size="sm"
+                    className="w-40"
+                    disallowEmptySelection
+                    selectedKeys={[smartDistribution]}
+                    onSelectionChange={(keys) => {
+                      const value = String(Array.from(keys)[0])
+                      if (isSmartDistribution(value) && value !== smartDistribution)
+                        patchControledMihomoConfig({ 'smart-distribution': value })
+                    }}
+                  >
+                    <SelectItem key="sticky">{t('mihomo.smartDistribution.sticky')}</SelectItem>
+                    <SelectItem key="weighted-random">
+                      {t('mihomo.smartDistribution.weightedRandom')}
+                    </SelectItem>
+                    <SelectItem key="weighted-round-robin">
+                      {t('mihomo.smartDistribution.weightedRoundRobin')}
+                    </SelectItem>
+                  </Select>
+                </SettingItem>
+
+                <SettingItem title={t('mihomo.smartCandidateCount')} divider>
+                  <Input
+                    size="sm"
+                    className="w-25"
+                    type="number"
+                    min={SMART_CANDIDATE_COUNT_MIN}
+                    max={SMART_CANDIDATE_COUNT_MAX}
+                    value={smartCandidateCount.toString()}
+                    onValueChange={(v) => {
+                      const num = parseInt(v)
+                      if (Number.isNaN(num)) return
+                      patchControledMihomoConfig({ 'smart-candidate-count': num })
+                    }}
+                    onBlur={(e) => {
+                      let num = parseInt(e.target.value)
+                      if (Number.isNaN(num)) num = SMART_DEFAULT_CANDIDATE_COUNT
+                      num = Math.min(
+                        SMART_CANDIDATE_COUNT_MAX,
+                        Math.max(SMART_CANDIDATE_COUNT_MIN, num)
+                      )
+                      if (num !== smartCandidateCount)
+                        patchControledMihomoConfig({ 'smart-candidate-count': num })
+                    }}
+                  />
                 </SettingItem>
 
                 <SettingItem

@@ -20,7 +20,8 @@ type SiderCardKey =
   | 'usage'
 type NetworkInfoCardKey = 'ip' | 'topology' | 'latency'
 type AppTheme = 'system' | 'light' | 'dark'
-type MihomoGroupType = 'Selector' | 'URLTest' | 'Fallback' | 'LoadBalance' | 'Relay'
+type MihomoGroupType = 'Selector' | 'URLTest' | 'Fallback' | 'LoadBalance' | 'Relay' | 'Smart'
+type SmartDistribution = 'sticky' | 'weighted-random' | 'weighted-round-robin'
 type Priority =
   | 'PRIORITY_LOW'
   | 'PRIORITY_BELOW_NORMAL'
@@ -149,6 +150,8 @@ interface IMihomoConnectionDetail {
   providerChains: string[]
   rule: string
   rulePayload: string
+  smartDistribution?: string
+  smartCandidateCount?: number
 }
 
 interface IMihomoHistory {
@@ -198,6 +201,8 @@ interface IMihomoGroup {
   type: MihomoGroupType
   udp: boolean
   xudp: boolean
+  distribution?: SmartDistribution
+  candidateCount?: number
 }
 
 interface IMihomoProxies {
@@ -561,6 +566,8 @@ interface IMihomoConfig {
   'lgbm-auto-update'?: boolean
   'lgbm-update-interval'?: number
   'lgbm-url'?: string
+  'smart-distribution'?: SmartDistribution
+  'smart-candidate-count'?: number
   'geox-url'?: {
     geoip?: string
     geosite?: string

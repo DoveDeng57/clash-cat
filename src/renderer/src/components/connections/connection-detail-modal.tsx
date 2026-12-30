@@ -20,6 +20,10 @@ import { useActiveProfile } from '@renderer/hooks/use-active-profile'
 import { getLocalRulesEditor } from '@renderer/utils/ipc'
 import SettingItem from '../base/base-setting-item'
 import type { LocalRuleEditor } from '../../../../shared/local-config'
+import {
+  SMART_DISTRIBUTION_LABEL_KEYS,
+  isSmartDistribution
+} from '../../../../shared/smartDistribution'
 import RuleEditorModal from '../rules/rule-editor-modal'
 
 interface Props {
@@ -391,6 +395,18 @@ const ConnectionDetailModal: React.FC<Props> = (props) => {
               {connection.metadata.specialRules}
             </SettingItem>
           )}
+          {connection.smartDistribution && (
+            <SettingItem title={t('connections.detail.smartDistribution')}>
+              {isSmartDistribution(connection.smartDistribution)
+                ? t(SMART_DISTRIBUTION_LABEL_KEYS[connection.smartDistribution])
+                : connection.smartDistribution}
+            </SettingItem>
+          )}
+          {connection.smartCandidateCount ? (
+            <SettingItem title={t('connections.detail.smartCandidateCount')}>
+              {connection.smartCandidateCount}
+            </SettingItem>
+          ) : null}
         </ModalBody>
         <ModalFooter>
           <Button size="sm" variant="light" onPress={onClose}>

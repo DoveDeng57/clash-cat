@@ -71,6 +71,7 @@ import SortableGroup from '@renderer/components/proxies/sortable-group'
 import { toast } from '@renderer/components/base/toast'
 import type { LocalObject } from '../../../shared/local-config'
 import { DEFAULT_DELAY_TEST_CONCURRENCY } from '../../../shared/appConfig'
+import { SMART_DISTRIBUTION_LABEL_KEYS } from '../../../shared/smartDistribution'
 
 const GROUP_EXPAND_STATE_KEY = 'proxy_group_expand_state'
 const EMPTY_GROUPS: IMihomoMixedGroup[] = []
@@ -636,6 +637,16 @@ const Proxies: React.FC = () => {
                       >
                         {groups[index].now}
                       </span>
+                      {groups[index].type === 'Smart' && groups[index].distribution && (
+                        <span className="ml-1 truncate">
+                          ·{' '}
+                          {t(
+                            SMART_DISTRIBUTION_LABEL_KEYS[groups[index].distribution] ??
+                              groups[index].distribution
+                          )}
+                          {groups[index].candidateCount ? ` · ${groups[index].candidateCount}` : ''}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

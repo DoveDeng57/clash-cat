@@ -177,3 +177,34 @@ describe('DNS enable changes hot reload config (#2329)', () => {
     expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('Smart distribution fields hot reload via PUT /configs', () => {
+  it('hot reloads instead of PATCHing when smart-distribution changes', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false)
+
+    await patchControledMihomoConfig({ 'smart-distribution': 'weighted-random' })
+
+    expect(mocks.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(mocks.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleProfileRegeneration).not.toHaveBeenCalled()
+  })
+
+  it('hot reloads instead of PATCHing when smart-candidate-count changes', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false)
+
+    await patchControledMihomoConfig({ 'smart-candidate-count': 5 })
+
+    expect(mocks.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(mocks.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to profile regeneration when smart distribution hot reload fails', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false)
+
+    mocks.mihomoHotReloadConfig.mockRejectedValueOnce(new Error('hot reload failed'))
+    await patchControledMihomoConfig({ 'smart-distribution': 'weighted-round-robin' })
+
+    expect(mocks.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
+  })
+})
