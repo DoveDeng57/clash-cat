@@ -40,4 +40,15 @@
 - [x] 强大的覆写功能，任意修订配置文件
 - [x] 深度集成 Sub-Store，轻松管理订阅
 
+### Smart 内核版本记录
+
+当前 GUI 版本（`2.0.6` / `smart_core` 分支）内置的 Smart 内核对应：
+
+- 内核仓库：[DoveDeng57/mihomo-smart](https://github.com/DoveDeng57/mihomo-smart)
+- 内核版本：`1.10.0`
+- 源码提交：`21e9ce93`（`feat: add smart stateless distribution modes`）
+- `git describe`：`Prerelease-Alpha-2-g21e9ce93`
+
+> 回退/对齐该版本时，从上述提交重新编译内核，产出覆盖到 `extra/sidecar/mihomo-smart.exe` 即可。
+
 ### 安装/使用指南见 [官方文档](https://clashparty.org)

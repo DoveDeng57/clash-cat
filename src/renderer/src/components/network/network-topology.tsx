@@ -244,6 +244,32 @@ function getTextWidth(text: string, font = '600 11px sans-serif'): number {
   return ctx.measureText(text).width
 }
 
+// Cheap structural comparison: skips the full D3 rebuild when the core pushes an
+// identical snapshot (idle, no traffic change, same chains/rules/clients).
+function connectionsEqual(
+  prev: IMihomoConnectionDetail[],
+  next: IMihomoConnectionDetail[]
+): boolean {
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < next.length; i++) {
+    const a = prev[i]
+    const b = next[i]
+    if (
+      a.id !== b.id ||
+      a.upload !== b.upload ||
+      a.download !== b.download ||
+      a.rule !== b.rule ||
+      a.rulePayload !== b.rulePayload ||
+      a.metadata.sourceIP !== b.metadata.sourceIP ||
+      a.metadata.sourcePort !== b.metadata.sourcePort ||
+      (a.chains || []).join('\u0000') !== (b.chains || []).join('\u0000')
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 
 const NetworkTopologyCard: React.FC = () => {
@@ -270,11 +296,35 @@ const NetworkTopologyCard: React.FC = () => {
   // IPC listener
   useEffect(() => {
     if (isPaused) return
+    let pendingInfo: IMihomoConnectionsInfo | undefined
+    let frameId: number | undefined
+
     const handler = (_e: unknown, ...args: unknown[]): void => {
-      const info = args[0] as IMihomoConnectionsInfo
-      setConnections(info.connections ?? [])
+      const info = args[0] as IMihomoConnectionsInfo | undefined
+      if (!info || document.hidden) return
+
+      pendingInfo = info
+      if (frameId !== undefined) return
+      frameId = window.requestAnimationFrame(() => {
+        frameId = undefined
+        const latestInfo = pendingInfo
+        pendingInfo = undefined
+        if (latestInfo && !document.hidden) {
+          setConnections((prev) =>
+            connectionsEqual(prev, latestInfo.connections ?? [])
+              ? prev
+              : (latestInfo.connections ?? [])
+          )
+        }
+      })
     }
-    return window.electron.ipcRenderer.on('mihomoConnections', handler)
+
+    const unsubscribe = window.electron.ipcRenderer.on('mihomoConnections', handler)
+    return () => {
+      unsubscribe()
+      if (frameId !== undefined) window.cancelAnimationFrame(frameId)
+      pendingInfo = undefined
+    }
   }, [isPaused])
 
   const currentConnections = isPaused && frozenRef.current ? frozenRef.current : connections
