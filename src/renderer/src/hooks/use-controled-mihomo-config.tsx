@@ -7,7 +7,7 @@ import { getControledMihomoConfig, patchControledMihomoConfig as patch } from '@
 interface ControledMihomoConfigContextType {
   controledMihomoConfig: Partial<IMihomoConfig> | undefined
   mutateControledMihomoConfig: () => void
-  patchControledMihomoConfig: (value: Partial<IMihomoConfig>) => Promise<void>
+  patchControledMihomoConfig: (value: Partial<IMihomoConfig>) => Promise<boolean>
 }
 
 const ControledMihomoConfigContext = createContext<ControledMihomoConfigContextType | undefined>(
@@ -37,12 +37,14 @@ export const ControledMihomoConfigProvider: React.FC<{ children: ReactNode }> = 
   )
 
   const patchControledMihomoConfig = React.useCallback(
-    async (value: Partial<IMihomoConfig>): Promise<void> => {
+    async (value: Partial<IMihomoConfig>): Promise<boolean> => {
       void mutateControledMihomoConfig((prev) => applyOptimisticConfigPatch(prev, value), false)
       try {
         await patch(value)
+        return true
       } catch (e) {
         await showError(e, t('common.error.updateCoreConfigFailed'))
+        return false
       } finally {
         await mutateControledMihomoConfig()
       }

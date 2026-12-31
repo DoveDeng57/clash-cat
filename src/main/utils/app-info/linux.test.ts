@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { supportsSymlinks } from '../../../test/fs-capabilities'
 
 vi.mock('child_process', () => ({
   execFile: (
@@ -56,30 +57,35 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-it('resolves quoted env launchers, symlinks, localized names and inherited SVG icons', async () => {
-  const executable = write('opt/browser/chrome', '')
-  const launcher = write(
-    'opt/browser/google-chrome',
-    '#!/bin/sh\nexec -a "$0" "$HERE/chrome" "$@"\n'
-  )
-  fs.mkdirSync(path.join(root, 'bin'))
-  fs.symlinkSync(launcher, path.join(root, 'bin/google-chrome'))
-  fs.chmodSync(launcher, 0o755)
-  desktop(
-    'browser',
-    'Name=Browser\nName[zh_CN]=浏览器\nNoDisplay=true\nExec=env FLAG=1 "google-chrome" %U\nIcon=browser\n[Desktop Action New]\nName=Wrong'
-  )
-  write('data/icons/Custom/index.theme', '[Icon Theme]\nInherits=Parent\nDirectories=\n')
-  write('system/icons/Parent/index.theme', '[Icon Theme]\nDirectories=scalable/apps\n')
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
-  write('system/icons/Parent/scalable/apps/browser.svg', svg)
-  write('data/icons/hicolor/64x64/apps/browser.png', 'wrong theme')
-  const { getLinuxAppInfo } = await import('./linux')
-  await expect(getLinuxAppInfo({ processPath: executable })).resolves.toEqual({
-    name: '浏览器',
-    icon: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
-  })
-})
+const symlinkTest = supportsSymlinks() ? it : it.skip
+
+symlinkTest(
+  'resolves quoted env launchers, symlinks, localized names and inherited SVG icons',
+  async () => {
+    const executable = write('opt/browser/chrome', '')
+    const launcher = write(
+      'opt/browser/google-chrome',
+      '#!/bin/sh\nexec -a "$0" "$HERE/chrome" "$@"\n'
+    )
+    fs.mkdirSync(path.join(root, 'bin'))
+    fs.symlinkSync(launcher, path.join(root, 'bin/google-chrome'))
+    fs.chmodSync(launcher, 0o755)
+    desktop(
+      'browser',
+      'Name=Browser\nName[zh_CN]=浏览器\nNoDisplay=true\nExec=env FLAG=1 "google-chrome" %U\nIcon=browser\n[Desktop Action New]\nName=Wrong'
+    )
+    write('data/icons/Custom/index.theme', '[Icon Theme]\nInherits=Parent\nDirectories=\n')
+    write('system/icons/Parent/index.theme', '[Icon Theme]\nDirectories=scalable/apps\n')
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+    write('system/icons/Parent/scalable/apps/browser.svg', svg)
+    write('data/icons/hicolor/64x64/apps/browser.png', 'wrong theme')
+    const { getLinuxAppInfo } = await import('./linux')
+    await expect(getLinuxAppInfo({ processPath: executable })).resolves.toEqual({
+      name: '浏览器',
+      icon: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
+    })
+  }
+)
 
 it('prefers the visible application over hidden file handlers sharing its executable', async () => {
   desktop(

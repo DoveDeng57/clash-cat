@@ -671,6 +671,30 @@ describe('explicit MCP tools and security boundary', () => {
     expect(backend.requestUiPrompt.mock.calls[0][0].detail).toContain('"type":"MATCH"')
   })
 
+  it('fetches runtime rules once when automatic approval executes set_rule_enabled', async () => {
+    Object.assign(appConfig, { mcpAllowWrites: true, mcpAutoApprove: true })
+    const client = await connect()
+    const revision = value(await call(client, 'list_rules')).revision
+    backend.mihomoRules.mockClear()
+    const output = await call(client, 'set_rule_enabled', { index: 0, enabled: false, revision })
+    expect(output.isError).not.toBe(true)
+    expect(backend.mihomoRules).toHaveBeenCalledOnce()
+    expect(backend.mihomoRulesDisable).toHaveBeenCalledWith({ '0': true })
+  })
+
+  it('returns matching text and structured content with one serialization pass', async () => {
+    const output = await call(await connect(), 'list_rules')
+    expect(output.content).toEqual([{ type: 'text', text: JSON.stringify(value(output)) }])
+  })
+
+  it('rejects tool results above the 1 MiB character limit', async () => {
+    backend.mihomoRules.mockResolvedValue({
+      rules: [{ index: 0, type: 'MATCH', payload: 'x'.repeat(1024 * 1024), proxy: 'PROXY' }]
+    })
+    const output = await call(await connect(), 'list_rules')
+    expect(errorCode(output)).toBe('RESULT_TOO_LARGE')
+  })
+
   it('uses only the saved delay endpoint and only returns delay', async () => {
     const result = await call(await connect(), 'test_proxy_delay', {
       group: 'PROXY',

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { toast } from '@renderer/components/base/toast'
 import {
   Button,
@@ -36,6 +36,7 @@ import {
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import debounce from '@renderer/utils/debounce'
 import { platform } from '@renderer/utils/init'
+import { showError } from '@renderer/utils/error-display'
 import { useTheme } from 'next-themes'
 import { IoIosArrowDown, IoIosHelpCircle, IoMdCloudDownload } from 'react-icons/io'
 import { MdEditDocument } from 'react-icons/md'
@@ -111,9 +112,23 @@ const GeneralConfig: React.FC = () => {
     githubProxy !== 'direct' &&
     !GITHUB_PROXY_BUILTINS.includes(githubProxy)
   const [customGithubProxy, setCustomGithubProxy] = useState(isCustomGithubProxy ? githubProxy : '')
-  const patchGithubProxy = debounce(async (v: string) => {
-    await patchAppConfig({ githubProxy: v })
-  }, 500)
+  const patchGithubProxy = useMemo(
+    () =>
+      debounce(async (v: string) => {
+        try {
+          await patchAppConfig({ githubProxy: v })
+        } catch (e) {
+          void showError(e)
+        }
+      }, 500),
+    [patchAppConfig]
+  )
+
+  useEffect(() => {
+    return () => {
+      patchGithubProxy.cancel()
+    }
+  }, [patchGithubProxy])
 
   useEffect(() => {
     if (isCustomGithubProxy && customGithubProxy !== githubProxy) {
@@ -123,9 +138,11 @@ const GeneralConfig: React.FC = () => {
   }, [githubProxy, isCustomGithubProxy])
 
   useEffect(() => {
-    resolveThemes().then((themes) => {
-      setCustomThemes(themes)
-    })
+    void resolveThemes()
+      .then((themes) => {
+        setCustomThemes(themes)
+      })
+      .catch(showError)
   }, [])
 
   const hasCustomTrayIcons = Boolean(customTrayIcon || Object.values(customTrayIcons).some(Boolean))
@@ -135,36 +152,56 @@ const GeneralConfig: React.FC = () => {
     return icon.startsWith('data:image/') ? t('settings.customTrayIconBase64') : icon
   }
 
-  const patchTrayIcon = async (target: TrayIconCropTarget, icon: string): Promise<void> => {
+  const runSideEffect = async (action: () => Promise<unknown>): Promise<void> => {
+    try {
+      await action()
+    } catch (e) {
+      void showError(e)
+    }
+  }
+
+  const patchTrayIcon = async (target: TrayIconCropTarget, icon: string): Promise<boolean> => {
+    let ok: boolean
     if (target === 'custom') {
-      await patchAppConfig({ customTrayIcon: icon })
+      ok = await patchAppConfig({ customTrayIcon: icon })
     } else {
-      await patchAppConfig({
+      ok = await patchAppConfig({
         customTrayIcons: {
           ...customTrayIcons,
           [target]: icon
         }
       })
     }
-    await updateTrayIcon()
+    if (!ok) return false
+    try {
+      await updateTrayIcon()
+      return true
+    } catch (e) {
+      void showError(e)
+      return false
+    }
   }
 
   const selectTrayIcon = async (target: TrayIconCropTarget): Promise<void> => {
-    const files = await getFilePath(
-      ['png', 'jpg', 'jpeg', 'webp', 'ico', 'icns'],
-      t('settings.customTrayIconSelect'),
-      t('settings.customTrayIcon')
-    )
-    if (!files?.[0]) return
-    if (
-      rasterTrayIconPattern.test(files[0]) ||
-      (platform === 'darwin' && macTrayIconPattern.test(files[0]))
-    ) {
-      setTrayIconCropTarget(target)
-      setTrayIconCropDataURL(await readImageFileDataURL(files[0]))
-      return
+    try {
+      const files = await getFilePath(
+        ['png', 'jpg', 'jpeg', 'webp', 'ico', 'icns'],
+        t('settings.customTrayIconSelect'),
+        t('settings.customTrayIcon')
+      )
+      if (!files?.[0]) return
+      if (
+        rasterTrayIconPattern.test(files[0]) ||
+        (platform === 'darwin' && macTrayIconPattern.test(files[0]))
+      ) {
+        setTrayIconCropTarget(target)
+        setTrayIconCropDataURL(await readImageFileDataURL(files[0]))
+        return
+      }
+      await patchTrayIcon(target, files[0])
+    } catch (e) {
+      void showError(e)
     }
-    await patchTrayIcon(target, files[0])
   }
 
   const resetTrayIcon = async (target: TrayIconCropTarget): Promise<void> => {
@@ -205,9 +242,13 @@ const GeneralConfig: React.FC = () => {
           theme={customTheme}
           onCancel={() => setOpenCSSEditor(false)}
           onConfirm={async (css: string) => {
-            await writeTheme(customTheme, css)
-            await applyTheme(customTheme)
-            setOpenCSSEditor(false)
+            try {
+              await writeTheme(customTheme, css)
+              await applyTheme(customTheme)
+              setOpenCSSEditor(false)
+            } catch (e) {
+              void showError(e)
+            }
           }}
         />
       )}
@@ -224,7 +265,13 @@ const GeneralConfig: React.FC = () => {
             setShowHardwareAccelConfirm(false)
             setIsRelaunching(true)
             try {
-              await patchAppConfig({ disableHardwareAcceleration: pendingHardwareAccelValue })
+              const ok = await patchAppConfig({
+                disableHardwareAcceleration: pendingHardwareAccelValue
+              })
+              if (!ok) {
+                setIsRelaunching(false)
+                return
+              }
               await relaunchApp()
             } catch (e) {
               toast.error(String(e))
@@ -246,7 +293,11 @@ const GeneralConfig: React.FC = () => {
             setShowWindowFrameConfirm(false)
             setIsRelaunching(true)
             try {
-              await patchAppConfig({ useWindowFrame: pendingWindowFrameValue })
+              const ok = await patchAppConfig({ useWindowFrame: pendingWindowFrameValue })
+              if (!ok) {
+                setIsRelaunching(false)
+                return
+              }
               await relaunchApp()
             } catch (e) {
               toast.error(String(e))
@@ -260,8 +311,9 @@ const GeneralConfig: React.FC = () => {
           imageDataURL={trayIconCropDataURL}
           onCancel={() => setTrayIconCropDataURL('')}
           onConfirm={async (dataURL) => {
-            await patchTrayIcon(trayIconCropTarget, dataURL)
-            setTrayIconCropDataURL('')
+            if (await patchTrayIcon(trayIconCropTarget, dataURL)) {
+              setTrayIconCropDataURL('')
+            }
           }}
         />
       )}
@@ -276,8 +328,9 @@ const GeneralConfig: React.FC = () => {
             onSelectionChange={async (v) => {
               const newLang = Array.from(v)[0] as
                 'zh-CN' | 'zh-TW' | 'en-US' | 'ru-RU' | 'fa-IR' | 'ar-SA' | 'pt-BR'
-              await patchAppConfig({ language: newLang })
-              i18n.changeLanguage(newLang)
+              if (await patchAppConfig({ language: newLang })) {
+                await runSideEffect(() => i18n.changeLanguage(newLang))
+              }
             }}
           >
             <SelectItem key="en-US">English</SelectItem>
@@ -321,8 +374,8 @@ const GeneralConfig: React.FC = () => {
           <Switch
             size="sm"
             isSelected={silentStart}
-            onValueChange={(v) => {
-              patchAppConfig({ silentStart: v })
+            onValueChange={async (v) => {
+              await patchAppConfig({ silentStart: v })
             }}
           />
         </SettingItem>
@@ -330,8 +383,8 @@ const GeneralConfig: React.FC = () => {
           <Switch
             size="sm"
             isSelected={autoUpdateProfileOnStart}
-            onValueChange={(v) => {
-              patchAppConfig({ autoUpdateProfileOnStart: v })
+            onValueChange={async (v) => {
+              await patchAppConfig({ autoUpdateProfileOnStart: v })
             }}
           />
         </SettingItem>
@@ -339,8 +392,8 @@ const GeneralConfig: React.FC = () => {
           <Switch
             size="sm"
             isSelected={autoCheckUpdate}
-            onValueChange={(v) => {
-              patchAppConfig({ autoCheckUpdate: v })
+            onValueChange={async (v) => {
+              await patchAppConfig({ autoCheckUpdate: v })
             }}
           />
         </SettingItem>
@@ -348,8 +401,8 @@ const GeneralConfig: React.FC = () => {
           <Switch
             size="sm"
             isSelected={silentUpdate}
-            onValueChange={(v) => {
-              patchAppConfig({ silentUpdate: v })
+            onValueChange={async (v) => {
+              await patchAppConfig({ silentUpdate: v })
             }}
           />
         </SettingItem>
@@ -360,9 +413,9 @@ const GeneralConfig: React.FC = () => {
             size="sm"
             selectedKeys={[isCustomGithubProxy ? 'custom' : githubProxy]}
             aria-label={t('settings.githubProxy')}
-            onSelectionChange={(v) => {
+            onSelectionChange={async (v) => {
               const key = Array.from(v)[0] as string
-              patchAppConfig({ githubProxy: key === 'custom' ? customGithubProxy : key })
+              await patchAppConfig({ githubProxy: key === 'custom' ? customGithubProxy : key })
             }}
           >
             <SelectItem key="auto">{t('settings.githubProxy.auto')}</SelectItem>
@@ -426,12 +479,8 @@ const GeneralConfig: React.FC = () => {
             size="sm"
             isSelected={showFloating}
             onValueChange={async (v) => {
-              await patchAppConfig({ showFloatingWindow: v })
-              if (v) {
-                showFloatingWindow()
-              } else {
-                closeFloatingWindow()
-              }
+              if (!(await patchAppConfig({ showFloatingWindow: v }))) return
+              await runSideEffect(() => (v ? showFloatingWindow() : closeFloatingWindow()))
             }}
           />
         </SettingItem>
@@ -443,8 +492,9 @@ const GeneralConfig: React.FC = () => {
                 size="sm"
                 isSelected={spinFloatingIcon}
                 onValueChange={async (v) => {
-                  await patchAppConfig({ spinFloatingIcon: v })
-                  window.electron.ipcRenderer.send('updateFloatingWindow')
+                  if (await patchAppConfig({ spinFloatingIcon: v })) {
+                    window.electron.ipcRenderer.send('updateFloatingWindow')
+                  }
                 }}
               />
             </SettingItem>
@@ -454,8 +504,9 @@ const GeneralConfig: React.FC = () => {
                   size="sm"
                   isSelected={floatingWindowCompatMode}
                   onValueChange={async (v) => {
-                    await patchAppConfig({ floatingWindowCompatMode: v })
-                    recreateFloatingWindow()
+                    if (await patchAppConfig({ floatingWindowCompatMode: v })) {
+                      await runSideEffect(recreateFloatingWindow)
+                    }
                   }}
                 />
                 <Tooltip content={t('settings.floatingWindowCompatModeTooltip')}>
@@ -471,12 +522,8 @@ const GeneralConfig: React.FC = () => {
               size="sm"
               isSelected={disableTray}
               onValueChange={async (v) => {
-                await patchAppConfig({ disableTray: v })
-                if (v) {
-                  closeTrayIcon()
-                } else {
-                  showTrayIcon()
-                }
+                if (!(await patchAppConfig({ disableTray: v }))) return
+                await runSideEffect(() => (v ? closeTrayIcon() : showTrayIcon()))
               }}
             />
           </SettingItem>
@@ -488,10 +535,10 @@ const GeneralConfig: React.FC = () => {
                 size="sm"
                 isSelected={swapTrayClick}
                 onValueChange={async (v) => {
-                  await patchAppConfig({ swapTrayClick: v })
-                  closeTrayIcon()
+                  if (!(await patchAppConfig({ swapTrayClick: v }))) return
+                  await runSideEffect(closeTrayIcon)
                   setTimeout(() => {
-                    showTrayIcon()
+                    void showTrayIcon().catch((e) => showError(e))
                   }, 100)
                 }}
               />
@@ -502,8 +549,9 @@ const GeneralConfig: React.FC = () => {
                 isSelected={disableTrayIconColor}
                 isDisabled={hasCustomTrayIcons}
                 onValueChange={async (v) => {
-                  await patchAppConfig({ disableTrayIconColor: v })
-                  await updateTrayIcon()
+                  if (await patchAppConfig({ disableTrayIconColor: v })) {
+                    await runSideEffect(updateTrayIcon)
+                  }
                 }}
               />
             </SettingItem>
@@ -513,8 +561,8 @@ const GeneralConfig: React.FC = () => {
                   size="sm"
                   color="primary"
                   selectedKey={trayTrafficFontSize}
-                  onSelectionChange={(key) => {
-                    void patchAppConfig({
+                  onSelectionChange={async (key) => {
+                    await patchAppConfig({
                       trayTrafficFontSize: key as 'small' | 'medium' | 'large'
                     })
                   }}
@@ -531,8 +579,8 @@ const GeneralConfig: React.FC = () => {
                   size="sm"
                   color="primary"
                   selectedKey={trayTrafficTextColor}
-                  onSelectionChange={(key) => {
-                    void patchAppConfig({
+                  onSelectionChange={async (key) => {
+                    await patchAppConfig({
                       trayTrafficTextColor: key as 'auto' | 'white' | 'black'
                     })
                   }}
@@ -625,8 +673,10 @@ const GeneralConfig: React.FC = () => {
                     size="sm"
                     color="primary"
                     selectedKey={trayProxyGroupStyle}
-                    onSelectionChange={(key) => {
-                      patchAppConfig({ trayProxyGroupStyle: key as 'default' | 'submenu' })
+                    onSelectionChange={async (key) => {
+                      await patchAppConfig({
+                        trayProxyGroupStyle: key as 'default' | 'submenu'
+                      })
                     }}
                   >
                     <Tab key="default" title={t('settings.trayProxyGroupStyleDefault')} />
@@ -645,8 +695,9 @@ const GeneralConfig: React.FC = () => {
                 size="sm"
                 isSelected={showTraffic}
                 onValueChange={async (v) => {
-                  await patchAppConfig({ showTraffic: v })
-                  await startMonitor()
+                  if (await patchAppConfig({ showTraffic: v })) {
+                    await runSideEffect(startMonitor)
+                  }
                 }}
               />
             </SettingItem>
@@ -701,8 +752,8 @@ const GeneralConfig: React.FC = () => {
             size="sm"
             color="primary"
             selectedKey={triggerMainWindowBehavior}
-            onSelectionChange={(key) => {
-              patchAppConfig({ triggerMainWindowBehavior: key as 'show' | 'toggle' })
+            onSelectionChange={async (key) => {
+              await patchAppConfig({ triggerMainWindowBehavior: key as 'show' | 'toggle' })
             }}
           >
             <Tab key="show" title={t('settings.triggerMainWindowBehaviorShow')} />
@@ -723,9 +774,11 @@ const GeneralConfig: React.FC = () => {
             size="sm"
             color="primary"
             selectedKey={appTheme}
-            onSelectionChange={(key) => {
-              setTheme(key.toString())
-              patchAppConfig({ appTheme: key as AppTheme })
+            onSelectionChange={async (key) => {
+              const nextTheme = key.toString()
+              if (await patchAppConfig({ appTheme: nextTheme as AppTheme })) {
+                setTheme(nextTheme)
+              }
             }}
           >
             <Tab key="system" title={t('settings.backgroundAuto')} />
@@ -763,9 +816,9 @@ const GeneralConfig: React.FC = () => {
                 title={t('settings.importTheme')}
                 variant="light"
                 onPress={async () => {
-                  const files = await getFilePath(['css'])
-                  if (!files) return
                   try {
+                    const files = await getFilePath(['css'])
+                    if (!files) return
                     await importThemes(files)
                     setCustomThemes(await resolveThemes())
                   } catch (e) {
@@ -798,11 +851,8 @@ const GeneralConfig: React.FC = () => {
               aria-label={t('settings.selectTheme')}
               disallowEmptySelection={true}
               onSelectionChange={async (v) => {
-                try {
-                  await patchAppConfig({ customTheme: v.currentKey as string })
-                } catch (e) {
-                  toast.error(String(e))
-                }
+                if (!v.currentKey) return
+                await patchAppConfig({ customTheme: v.currentKey })
               }}
             >
               {customThemes.map((theme) => (

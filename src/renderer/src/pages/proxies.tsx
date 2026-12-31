@@ -16,7 +16,6 @@ import BasePage from '@renderer/components/base/base-page'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useActiveProfile } from '@renderer/hooks/use-active-profile'
 import {
-  getImageDataURL,
   mihomoChangeProxy,
   mihomoCloseAllConnections,
   mihomoProxyDelay,
@@ -24,6 +23,7 @@ import {
   reorderLocalProxyGroups,
   removeLocalProxyGroup
 } from '@renderer/utils/ipc'
+import { ensureImageDataURL, getCachedImageDataURL } from '@renderer/utils/image-cache'
 import { FaLocationCrosshairs } from 'react-icons/fa6'
 import { CgDetailsLess, CgDetailsMore } from 'react-icons/cg'
 import { TbCircleLetterD } from 'react-icons/tb'
@@ -75,6 +75,7 @@ import { SMART_DISTRIBUTION_LABEL_KEYS } from '../../../shared/smartDistribution
 
 const GROUP_EXPAND_STATE_KEY = 'proxy_group_expand_state'
 const EMPTY_GROUPS: IMihomoMixedGroup[] = []
+const NOOP = (): void => {}
 const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 })
 
 interface GroupExpandState {
@@ -180,7 +181,13 @@ const Proxies: React.FC = () => {
   const { t } = useTranslation()
   const { controledMihomoConfig } = useControledMihomoConfig()
   const { mode = 'rule' } = controledMihomoConfig || {}
-  const { groups: groupData, mutate, showHidden, setShowHidden } = useGroups()
+  const {
+    groups: groupData,
+    mutate,
+    showHidden,
+    setShowHidden,
+    setRefreshPaused = NOOP
+  } = useGroups()
   const { appConfig, patchAppConfig } = useAppConfig()
   const { currentProfileItem, isLocalActive: localMode } = useActiveProfile()
   const currentProfileId = currentProfileItem?.id
@@ -189,6 +196,25 @@ const Proxies: React.FC = () => {
   const [editingGroup, setEditingGroup] = useState<string>()
   const [creatingGroup, setCreatingGroup] = useState(false)
   const [savingOrder, setSavingOrder] = useState(false)
+  const groupDataRef = useRef(groupData)
+  if (!editing) groupDataRef.current = groupData
+  const runtimeGroups = editing ? groupDataRef.current : groupData
+  const suspendRefresh = editing && (editingGroup !== undefined || creatingGroup)
+  const refreshSuspendedRef = useRef(false)
+  useEffect(() => {
+    if (refreshSuspendedRef.current === suspendRefresh) return
+    refreshSuspendedRef.current = suspendRefresh
+    setRefreshPaused(suspendRefresh)
+    if (!suspendRefresh) void mutate()
+  }, [suspendRefresh, setRefreshPaused, mutate])
+  useEffect(() => {
+    return (): void => {
+      if (refreshSuspendedRef.current) {
+        refreshSuspendedRef.current = false
+        setRefreshPaused(false)
+      }
+    }
+  }, [setRefreshPaused])
   const [groupOrder, setGroupOrder] = useState<string[]>()
   const dragging = useRef(false)
   const lastDragEnd = useRef(0)
@@ -219,9 +245,9 @@ const Proxies: React.FC = () => {
     }
   }, [localState])
   const groups = useMemo(() => {
-    if (!editing) return groupData ?? EMPTY_GROUPS
+    if (!editing) return runtimeGroups ?? EMPTY_GROUPS
     const entries = configuredGroups.map((group): IMihomoMixedGroup => {
-      const runtime = groupData?.find((item) => item.name === group.name)
+      const runtime = runtimeGroups?.find((item) => item.name === group.name)
       return {
         alive: true,
         all: [],
@@ -241,7 +267,40 @@ const Proxies: React.FC = () => {
     return groupOrder
       ? [...entries].sort((a, b) => groupOrder.indexOf(a.name) - groupOrder.indexOf(b.name))
       : entries
-  }, [editing, configuredGroups, groupData, groupOrder])
+  }, [editing, configuredGroups, runtimeGroups, groupOrder])
+  const [iconDataURLs, setIconDataURLs] = useState<Record<string, string>>({})
+  useEffect(() => {
+    let active = true
+    const httpIcons = new Set<string>()
+    groups.forEach((group) => {
+      if (typeof group.icon === 'string' && group.icon.startsWith('http')) {
+        httpIcons.add(group.icon)
+      }
+    })
+    setIconDataURLs((previous) => {
+      const keys = Object.keys(previous)
+      if (keys.every((key) => httpIcons.has(key))) return previous
+      const next: Record<string, string> = {}
+      keys.forEach((key) => {
+        if (httpIcons.has(key)) next[key] = previous[key]
+      })
+      return next
+    })
+    httpIcons.forEach((url) => {
+      localStorage.removeItem(url)
+      if (getCachedImageDataURL(url) !== undefined) return
+      void ensureImageDataURL(url).then((dataURL) => {
+        if (active && dataURL) {
+          setIconDataURLs((previous) =>
+            previous[url] === dataURL ? previous : { ...previous, [url]: dataURL }
+          )
+        }
+      })
+    })
+    return (): void => {
+      active = false
+    }
+  }, [groups])
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -576,18 +635,12 @@ const Proxies: React.FC = () => {
 
   const renderGroupContent = useCallback(
     (index: number) => {
-      if (
-        groups[index]?.icon &&
-        groups[index].icon.startsWith('http') &&
-        !localStorage.getItem(groups[index].icon)
-      ) {
-        getImageDataURL(groups[index].icon)
-          .then((dataURL) => {
-            localStorage.setItem(groups[index].icon, dataURL)
-            mutate()
-          })
-          .catch(() => {})
-      }
+      const groupIcon = groups[index]?.icon
+      const groupIconSrc = groupIcon
+        ? groupIcon.startsWith('<svg')
+          ? `data:image/svg+xml;utf8,${groupIcon}`
+          : getCachedImageDataURL(groupIcon) || iconDataURLs[groupIcon] || groupIcon
+        : undefined
       return groups[index] ? (
         <div
           className={`w-full pt-2 ${index === groupCounts.length - 1 && (editing || !isOpen[index]) ? 'pb-2' : ''} px-2`}
@@ -611,16 +664,12 @@ const Proxies: React.FC = () => {
             <CardBody className="w-full h-14">
               <div className="flex justify-between h-full gap-3">
                 <div className="flex min-w-0 h-full text-ellipsis overflow-hidden whitespace-nowrap">
-                  {groups[index].icon ? (
+                  {groupIconSrc ? (
                     <Avatar
                       className="bg-transparent mr-2 shrink-0"
                       size="sm"
                       radius="sm"
-                      src={
-                        groups[index].icon.startsWith('<svg')
-                          ? `data:image/svg+xml;utf8,${groups[index].icon}`
-                          : localStorage.getItem(groups[index].icon) || groups[index].icon
-                      }
+                      src={groupIconSrc}
                     />
                   ) : null}
                   <div className="flex min-w-0 flex-col h-full">
@@ -789,7 +838,8 @@ const Proxies: React.FC = () => {
       openGroupEditor,
       configuredGroups,
       mutateLocal,
-      savingOrder
+      savingOrder,
+      iconDataURLs
     ]
   )
 

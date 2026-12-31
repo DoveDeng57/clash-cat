@@ -9,8 +9,10 @@ import ProfileItem from './profile-item'
 const { hooks, ipc, reportError, changeCurrentProfile } = vi.hoisted(() => ({
   hooks: {
     state: [] as unknown[],
+    refs: [] as Array<{ current: unknown }>,
     effects: [] as Array<() => void>,
     cursor: 0,
+    refCursor: 0,
     mounted: false
   },
   ipc: {
@@ -42,6 +44,11 @@ vi.mock('react', async (importOriginal) => ({
   },
   useEffect(effect: () => void) {
     if (!hooks.mounted) hooks.effects.push(effect)
+  },
+  useRef(initial: unknown) {
+    const slot = hooks.refCursor++
+    if (!(slot in hooks.refs)) hooks.refs[slot] = { current: initial }
+    return hooks.refs[slot]
   },
   useMemo: (compute: () => unknown) => compute(),
   useCallback: (callback: unknown) => callback,
@@ -116,6 +123,7 @@ function requireElement<P>(
 
 function render(component: () => ReactNode | Promise<ReactNode>): ReactNode {
   hooks.cursor = 0
+  hooks.refCursor = 0
   const tree = component()
   if (tree instanceof Promise) throw new Error('Expected a synchronous component')
   hooks.mounted = true
@@ -136,7 +144,10 @@ const legacyOverrides = {
 beforeEach(() => {
   vi.resetAllMocks()
   hooks.state = []
+  hooks.refs = []
   hooks.effects = []
+  hooks.cursor = 0
+  hooks.refCursor = 0
   hooks.mounted = false
   ipc.getAppConfig.mockResolvedValue({ yamlMaxAliasCount: 100 })
   ipc.getProfileStr.mockResolvedValue('rules: ["DOMAIN,base.test,DIRECT", "MATCH,DIRECT"]\n')

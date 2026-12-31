@@ -17,10 +17,11 @@ import {
 } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import { toast } from '@renderer/components/base/toast'
-import { showError } from '@renderer/utils/error-display'
+import { showError, showErrorSync } from '@renderer/utils/error-display'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { isValidListenAddress, getError, isValid } from '@renderer/utils/validate'
+import { generateRandomPort, generateRandomSecret } from '@renderer/utils/random'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { platform } from '@renderer/utils/init'
@@ -161,11 +162,11 @@ const Mihomo: React.FC = () => {
   const { 'store-selected': storeSelected, 'store-fake-ip': storeFakeIp } = profile
 
   const [isManualPortChange, setIsManualPortChange] = useState(false)
-  const [mixedPortInput, setMixedPortInput] = useState(showMixedPort ?? mixedPort)
-  const [socksPortInput, setSocksPortInput] = useState(showSocksPort ?? socksPort)
-  const [httpPortInput, setHttpPortInput] = useState(showHttpPort ?? httpPort)
-  const [redirPortInput, setRedirPortInput] = useState(showRedirPort ?? redirPort)
-  const [tproxyPortInput, setTproxyPortInput] = useState(showTproxyPort ?? tproxyPort)
+  const [mixedPortInput, setMixedPortInput] = useState<number | ''>(showMixedPort ?? mixedPort)
+  const [socksPortInput, setSocksPortInput] = useState<number | ''>(showSocksPort ?? socksPort)
+  const [httpPortInput, setHttpPortInput] = useState<number | ''>(showHttpPort ?? httpPort)
+  const [redirPortInput, setRedirPortInput] = useState<number | ''>(showRedirPort ?? redirPort)
+  const [tproxyPortInput, setTproxyPortInput] = useState<number | ''>(showTproxyPort ?? tproxyPort)
   const [externalControllerInput, setExternalControllerInput] = useState(externalController)
   const [externalControllerError, setExternalControllerError] = useState<string | null>(() => {
     const result = isValidListenAddress(externalController)
@@ -196,9 +197,6 @@ const Mihomo: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('')
   const [refreshing, setRefreshing] = useState(false)
 
-  // 生成随机端口 (范围 1024-65535)
-  const generateRandomPort = () => Math.floor(Math.random() * (65535 - 1024 + 1)) + 1024
-
   useEffect(() => {
     setSmartCandidateCountInput(String(smartCandidateCount))
   }, [smartCandidateCount])
@@ -215,9 +213,8 @@ const Mihomo: React.FC = () => {
     const num = normalizeSmartCandidateCount(raw)
     setSmartCandidateCountInput(String(num))
     if (num !== smartCandidateCount) {
-      void patchControledMihomoConfig({ 'smart-candidate-count': num }).catch((e) => {
-        setSmartCandidateCountInput(String(smartCandidateCount))
-        toast.error(String(e))
+      void patchControledMihomoConfig({ 'smart-candidate-count': num }).then((ok) => {
+        if (!ok) setSmartCandidateCountInput(String(smartCandidateCount))
       })
     }
   }
@@ -228,11 +225,8 @@ const Mihomo: React.FC = () => {
     if (num < 1) num = 1
     setSmartCollectorSizeInput(String(num))
     if (num === smartCollectorSize) return
-    try {
-      await patchAppConfig({ smartCollectorSize: num })
-    } catch (e) {
+    if (!(await patchAppConfig({ smartCollectorSize: num }))) {
       setSmartCollectorSizeInput(String(smartCollectorSize))
-      toast.error(String(e))
       return
     }
     try {
@@ -248,9 +242,8 @@ const Mihomo: React.FC = () => {
     if (num < 1) num = 1
     setLgbmUpdateIntervalInput(String(num))
     if (num !== lgbmUpdateInterval) {
-      void patchControledMihomoConfig({ 'lgbm-update-interval': num }).catch((e) => {
-        setLgbmUpdateIntervalInput(String(lgbmUpdateInterval))
-        toast.error(String(e))
+      void patchControledMihomoConfig({ 'lgbm-update-interval': num }).then((ok) => {
+        if (!ok) setLgbmUpdateIntervalInput(String(lgbmUpdateInterval))
       })
     }
   }
@@ -263,26 +256,29 @@ const Mihomo: React.FC = () => {
     setExternalUiUrlInput(externalUiUrl)
   }, [externalUiUrl])
 
-  const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    await patchControledMihomoConfig(patch)
+  const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<boolean> => {
+    if (!(await patchControledMihomoConfig(patch))) return false
     try {
       if (appConfig?.useHotReloadProfile) {
         await mihomoHotReloadConfig()
       } else {
         await restartCore()
       }
+      return true
     } catch (e) {
-      console.error('Apply config change failed:', e)
+      showErrorSync(e, t('common.error.updateCoreConfigFailed'))
+      return false
     }
   }
 
   // The system proxy and the PAC script point at these ports, so apply it again after a port
   // changes. Otherwise turning the mixed port off leaves it on a closed port (#1572).
-  const onChangePort = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    await onChangeNeedRestart(patch)
-    if (!sysProxy?.enable) return
+  const onChangePort = async (patch: Partial<IMihomoConfig>): Promise<boolean> => {
+    if (!(await onChangeNeedRestart(patch))) return false
+    if (!sysProxy?.enable) return true
     try {
       await triggerSysProxy(true)
+      return true
     } catch (e) {
       // The old setting is removed before the new one is applied, so the system proxy is off
       // now (e.g. no port is left). Show it as off, like the system proxy switch does.
@@ -291,6 +287,7 @@ const Mihomo: React.FC = () => {
       window.electron.ipcRenderer.send('updateFloatingWindow')
       window.electron.ipcRenderer.send('updateTrayMenu')
       toast.error(String(e))
+      return false
     }
   }
 
@@ -308,7 +305,7 @@ const Mihomo: React.FC = () => {
   }
 
   const saveExternalUiUrl = async (): Promise<void> => {
-    await onChangeNeedRestart({ 'external-ui-url': externalUiUrlInput })
+    if (!(await onChangeNeedRestart({ 'external-ui-url': externalUiUrlInput }))) return
     await upgradeExternalUi()
   }
 
@@ -365,7 +362,7 @@ const Mihomo: React.FC = () => {
 
   const handleConfigChangeWithRestart = async (key: string, value: unknown) => {
     try {
-      await patchAppConfig({ [key]: value })
+      if (!(await patchAppConfig({ [key]: value }))) return
       if (key === 'core') {
         await ensureTunPermissionsForSelectedCore()
       }
@@ -405,10 +402,14 @@ const Mihomo: React.FC = () => {
       await installSpecificMihomoCore(selectedTag)
 
       // 更新应用配置
-      await patchAppConfig({
-        core: 'mihomo-specific',
-        specificVersion: selectedTag
-      })
+      if (
+        !(await patchAppConfig({
+          core: 'mihomo-specific',
+          specificVersion: selectedTag
+        }))
+      ) {
+        return
+      }
 
       await ensureTunPermissionsForSelectedCore()
 
@@ -709,9 +710,7 @@ const Mihomo: React.FC = () => {
                     onSelectionChange={(keys) => {
                       const value = String(Array.from(keys)[0])
                       if (isSmartDistribution(value) && value !== smartDistribution) {
-                        void patchControledMihomoConfig({ 'smart-distribution': value }).catch(
-                          (e) => toast.error(String(e))
-                        )
+                        void patchControledMihomoConfig({ 'smart-distribution': value })
                       }
                     }}
                   >
@@ -765,7 +764,7 @@ const Mihomo: React.FC = () => {
                     color="primary"
                     isSelected={lgbmAutoUpdate}
                     onValueChange={(v) => {
-                      patchControledMihomoConfig({ 'lgbm-auto-update': v })
+                      void patchControledMihomoConfig({ 'lgbm-auto-update': v })
                     }}
                   />
                 </SettingItem>
@@ -811,8 +810,8 @@ const Mihomo: React.FC = () => {
                         size="sm"
                         color="primary"
                         className="mr-2"
-                        onPress={() => {
-                          patchControledMihomoConfig({ 'lgbm-url': lgbmUrlInput })
+                        onPress={async () => {
+                          await patchControledMihomoConfig({ 'lgbm-url': lgbmUrlInput })
                         }}
                       >
                         {t('common.confirm')}
@@ -830,35 +829,45 @@ const Mihomo: React.FC = () => {
         <SettingCard>
           <SettingItem title={t('mihomo.mixedPort')} divider>
             <div className="flex">
-              {isManualPortChange && mixedPortInput !== mixedPort && (
-                <Button
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  onPress={async () => {
-                    await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
-                    if (sysProxy?.enable) {
-                      triggerSysProxy(true)
-                    }
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
+              {isManualPortChange &&
+                typeof mixedPortInput === 'number' &&
+                mixedPortInput !== mixedPort && (
+                  <Button
+                    size="sm"
+                    color="primary"
+                    className="mr-2"
+                    onPress={async () => {
+                      if (typeof mixedPortInput !== 'number') return
+                      await onChangePort({ 'mixed-port': mixedPortInput })
+                    }}
+                  >
+                    {t('mihomo.confirm')}
+                  </Button>
+                )}
 
               <Input
                 size="sm"
                 type="number"
                 className="w-25"
-                value={(showMixedPort ?? mixedPort ?? '').toString()}
+                value={mixedPortInput === '' ? '' : (showMixedPort ?? mixedPort ?? '').toString()}
                 max={65535}
                 min={0}
                 onValueChange={(v) => {
-                  const port = v === '' ? 0 : parseInt(v)
-                  if (!isNaN(port) && port >= 0 && port <= 65535) {
-                    setMixedPortInput(port)
-                    patchAppConfig({ showMixedPort: port })
+                  if (v === '') {
+                    setMixedPortInput('')
                     setIsManualPortChange(true)
+                    return
+                  }
+                  const port = Number(v)
+                  if (Number.isInteger(port) && port >= 0 && port <= 65535) {
+                    setMixedPortInput(port)
+                    setIsManualPortChange(true)
+                    void patchAppConfig({ showMixedPort: port })
+                  }
+                }}
+                onBlur={() => {
+                  if (mixedPortInput === '') {
+                    setMixedPortInput(showMixedPort ?? mixedPort)
                   }
                 }}
               />
@@ -867,11 +876,13 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 variant="light"
                 className="ml-2"
-                onPress={() => {
+                onPress={async () => {
                   const randomPort = generateRandomPort()
                   setMixedPortInput(randomPort)
-                  patchAppConfig({ showMixedPort: randomPort })
                   setIsManualPortChange(true)
+                  if (!(await patchAppConfig({ showMixedPort: randomPort }))) {
+                    setMixedPortInput(showMixedPort ?? mixedPort)
+                  }
                 }}
               >
                 <IoMdShuffle className="text-lg" />
@@ -880,13 +891,12 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 className="ml-2"
                 isSelected={enableMixedPort}
-                onValueChange={(value) => {
-                  patchAppConfig({ enableMixedPort: value })
+                onValueChange={async (value) => {
+                  if (!(await patchAppConfig({ enableMixedPort: value }))) return
                   if (value) {
-                    const port = appConfig?.showMixedPort
-                    onChangePort({ 'mixed-port': port })
+                    await onChangePort({ 'mixed-port': appConfig?.showMixedPort ?? mixedPort })
                   } else {
-                    onChangePort({ 'mixed-port': 0 })
+                    await onChangePort({ 'mixed-port': 0 })
                   }
                 }}
               />
@@ -894,32 +904,45 @@ const Mihomo: React.FC = () => {
           </SettingItem>
           <SettingItem title={t('mihomo.socksPort')} divider>
             <div className="flex">
-              {isManualPortChange && socksPortInput !== socksPort && (
-                <Button
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  onPress={async () => {
-                    await onChangePort({ 'socks-port': socksPortInput })
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
+              {isManualPortChange &&
+                typeof socksPortInput === 'number' &&
+                socksPortInput !== socksPort && (
+                  <Button
+                    size="sm"
+                    color="primary"
+                    className="mr-2"
+                    onPress={async () => {
+                      if (typeof socksPortInput !== 'number') return
+                      await onChangePort({ 'socks-port': socksPortInput })
+                    }}
+                  >
+                    {t('mihomo.confirm')}
+                  </Button>
+                )}
 
               <Input
                 size="sm"
                 type="number"
                 className="w-25"
-                value={(showSocksPort ?? socksPort ?? '').toString()}
+                value={socksPortInput === '' ? '' : (showSocksPort ?? socksPort ?? '').toString()}
                 max={65535}
                 min={0}
                 onValueChange={(v) => {
-                  const port = v === '' ? 0 : parseInt(v)
-                  if (!isNaN(port) && port >= 0 && port <= 65535) {
-                    setSocksPortInput(port)
-                    patchAppConfig({ showSocksPort: port })
+                  if (v === '') {
+                    setSocksPortInput('')
                     setIsManualPortChange(true)
+                    return
+                  }
+                  const port = Number(v)
+                  if (Number.isInteger(port) && port >= 0 && port <= 65535) {
+                    setSocksPortInput(port)
+                    setIsManualPortChange(true)
+                    void patchAppConfig({ showSocksPort: port })
+                  }
+                }}
+                onBlur={() => {
+                  if (socksPortInput === '') {
+                    setSocksPortInput(showSocksPort ?? socksPort)
                   }
                 }}
               />
@@ -928,11 +951,13 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 variant="light"
                 className="ml-2"
-                onPress={() => {
+                onPress={async () => {
                   const randomPort = generateRandomPort()
                   setSocksPortInput(randomPort)
-                  patchAppConfig({ showSocksPort: randomPort })
                   setIsManualPortChange(true)
+                  if (!(await patchAppConfig({ showSocksPort: randomPort }))) {
+                    setSocksPortInput(showSocksPort ?? socksPort)
+                  }
                 }}
               >
                 <IoMdShuffle className="text-lg" />
@@ -941,13 +966,14 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 className="ml-2"
                 isSelected={enableSocksPort}
-                onValueChange={(value) => {
-                  patchAppConfig({ enableSocksPort: value })
+                onValueChange={async (value) => {
+                  if (!(await patchAppConfig({ enableSocksPort: value }))) return
                   if (value) {
-                    const port = appConfig?.showSocksPort ?? socksPort
-                    onChangePort({ 'socks-port': port })
+                    await onChangePort({
+                      'socks-port': appConfig?.showSocksPort ?? socksPort
+                    })
                   } else {
-                    onChangePort({ 'socks-port': 0 })
+                    await onChangePort({ 'socks-port': 0 })
                   }
                 }}
               />
@@ -955,32 +981,45 @@ const Mihomo: React.FC = () => {
           </SettingItem>
           <SettingItem title={t('mihomo.httpPort')} divider>
             <div className="flex">
-              {isManualPortChange && httpPortInput !== httpPort && (
-                <Button
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  onPress={async () => {
-                    await onChangePort({ port: httpPortInput })
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
+              {isManualPortChange &&
+                typeof httpPortInput === 'number' &&
+                httpPortInput !== httpPort && (
+                  <Button
+                    size="sm"
+                    color="primary"
+                    className="mr-2"
+                    onPress={async () => {
+                      if (typeof httpPortInput !== 'number') return
+                      await onChangePort({ port: httpPortInput })
+                    }}
+                  >
+                    {t('mihomo.confirm')}
+                  </Button>
+                )}
 
               <Input
                 size="sm"
                 type="number"
                 className="w-25"
-                value={(showHttpPort ?? httpPort ?? '').toString()}
+                value={httpPortInput === '' ? '' : (showHttpPort ?? httpPort ?? '').toString()}
                 max={65535}
                 min={0}
                 onValueChange={(v) => {
-                  const port = v === '' ? 0 : parseInt(v)
-                  if (!isNaN(port) && port >= 0 && port <= 65535) {
-                    setHttpPortInput(port)
-                    patchAppConfig({ showHttpPort: port })
+                  if (v === '') {
+                    setHttpPortInput('')
                     setIsManualPortChange(true)
+                    return
+                  }
+                  const port = Number(v)
+                  if (Number.isInteger(port) && port >= 0 && port <= 65535) {
+                    setHttpPortInput(port)
+                    setIsManualPortChange(true)
+                    void patchAppConfig({ showHttpPort: port })
+                  }
+                }}
+                onBlur={() => {
+                  if (httpPortInput === '') {
+                    setHttpPortInput(showHttpPort ?? httpPort)
                   }
                 }}
               />
@@ -989,11 +1028,13 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 variant="light"
                 className="ml-2"
-                onPress={() => {
+                onPress={async () => {
                   const randomPort = generateRandomPort()
                   setHttpPortInput(randomPort)
-                  patchAppConfig({ showHttpPort: randomPort })
                   setIsManualPortChange(true)
+                  if (!(await patchAppConfig({ showHttpPort: randomPort }))) {
+                    setHttpPortInput(showHttpPort ?? httpPort)
+                  }
                 }}
               >
                 <IoMdShuffle className="text-lg" />
@@ -1002,13 +1043,12 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 className="ml-2"
                 isSelected={enableHttpPort}
-                onValueChange={(value) => {
-                  patchAppConfig({ enableHttpPort: value })
+                onValueChange={async (value) => {
+                  if (!(await patchAppConfig({ enableHttpPort: value }))) return
                   if (value) {
-                    const port = appConfig?.showHttpPort ?? httpPort
-                    onChangePort({ port: port })
+                    await onChangePort({ port: appConfig?.showHttpPort ?? httpPort })
                   } else {
-                    onChangePort({ port: 0 })
+                    await onChangePort({ port: 0 })
                   }
                 }}
               />
@@ -1017,32 +1057,45 @@ const Mihomo: React.FC = () => {
           {platform !== 'win32' && (
             <SettingItem title={t('mihomo.redirPort')} divider>
               <div className="flex">
-                {isManualPortChange && redirPortInput !== redirPort && (
-                  <Button
-                    size="sm"
-                    color="primary"
-                    className="mr-2"
-                    onPress={async () => {
-                      await onChangeNeedRestart({ 'redir-port': redirPortInput })
-                    }}
-                  >
-                    {t('mihomo.confirm')}
-                  </Button>
-                )}
+                {isManualPortChange &&
+                  typeof redirPortInput === 'number' &&
+                  redirPortInput !== redirPort && (
+                    <Button
+                      size="sm"
+                      color="primary"
+                      className="mr-2"
+                      onPress={async () => {
+                        if (typeof redirPortInput !== 'number') return
+                        await onChangeNeedRestart({ 'redir-port': redirPortInput })
+                      }}
+                    >
+                      {t('mihomo.confirm')}
+                    </Button>
+                  )}
 
                 <Input
                   size="sm"
                   type="number"
                   className="w-25"
-                  value={(showRedirPort ?? redirPort ?? '').toString()}
+                  value={redirPortInput === '' ? '' : (showRedirPort ?? redirPort ?? '').toString()}
                   max={65535}
                   min={0}
                   onValueChange={(v) => {
-                    const port = v === '' ? 0 : parseInt(v)
-                    if (!isNaN(port) && port >= 0 && port <= 65535) {
-                      setRedirPortInput(port)
-                      patchAppConfig({ showRedirPort: port })
+                    if (v === '') {
+                      setRedirPortInput('')
                       setIsManualPortChange(true)
+                      return
+                    }
+                    const port = Number(v)
+                    if (Number.isInteger(port) && port >= 0 && port <= 65535) {
+                      setRedirPortInput(port)
+                      setIsManualPortChange(true)
+                      void patchAppConfig({ showRedirPort: port })
+                    }
+                  }}
+                  onBlur={() => {
+                    if (redirPortInput === '') {
+                      setRedirPortInput(showRedirPort ?? redirPort)
                     }
                   }}
                 />
@@ -1051,11 +1104,13 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   variant="light"
                   className="ml-2"
-                  onPress={() => {
+                  onPress={async () => {
                     const randomPort = generateRandomPort()
                     setRedirPortInput(randomPort)
-                    patchAppConfig({ showRedirPort: randomPort })
                     setIsManualPortChange(true)
+                    if (!(await patchAppConfig({ showRedirPort: randomPort }))) {
+                      setRedirPortInput(showRedirPort ?? redirPort)
+                    }
                   }}
                 >
                   <IoMdShuffle className="text-lg" />
@@ -1064,13 +1119,14 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   className="ml-2"
                   isSelected={enableRedirPort}
-                  onValueChange={(value) => {
-                    patchAppConfig({ enableRedirPort: value })
+                  onValueChange={async (value) => {
+                    if (!(await patchAppConfig({ enableRedirPort: value }))) return
                     if (value) {
-                      const port = appConfig?.showRedirPort ?? redirPort
-                      onChangeNeedRestart({ 'redir-port': port })
+                      await onChangeNeedRestart({
+                        'redir-port': appConfig?.showRedirPort ?? redirPort
+                      })
                     } else {
-                      onChangeNeedRestart({ 'redir-port': 0 })
+                      await onChangeNeedRestart({ 'redir-port': 0 })
                     }
                   }}
                 />
@@ -1080,32 +1136,47 @@ const Mihomo: React.FC = () => {
           {platform === 'linux' && (
             <SettingItem title={t('mihomo.tproxyPort')} divider>
               <div className="flex">
-                {isManualPortChange && tproxyPortInput !== tproxyPort && (
-                  <Button
-                    size="sm"
-                    color="primary"
-                    className="mr-2"
-                    onPress={async () => {
-                      await onChangeNeedRestart({ 'tproxy-port': tproxyPortInput })
-                    }}
-                  >
-                    {t('mihomo.confirm')}
-                  </Button>
-                )}
+                {isManualPortChange &&
+                  typeof tproxyPortInput === 'number' &&
+                  tproxyPortInput !== tproxyPort && (
+                    <Button
+                      size="sm"
+                      color="primary"
+                      className="mr-2"
+                      onPress={async () => {
+                        if (typeof tproxyPortInput !== 'number') return
+                        await onChangeNeedRestart({ 'tproxy-port': tproxyPortInput })
+                      }}
+                    >
+                      {t('mihomo.confirm')}
+                    </Button>
+                  )}
 
                 <Input
                   size="sm"
                   type="number"
                   className="w-25"
-                  value={(showTproxyPort ?? tproxyPort ?? '').toString()}
+                  value={
+                    tproxyPortInput === '' ? '' : (showTproxyPort ?? tproxyPort ?? '').toString()
+                  }
                   max={65535}
                   min={0}
                   onValueChange={(v) => {
-                    const port = v === '' ? 0 : parseInt(v)
-                    if (!isNaN(port) && port >= 0 && port <= 65535) {
-                      setTproxyPortInput(port)
-                      patchAppConfig({ showTproxyPort: port })
+                    if (v === '') {
+                      setTproxyPortInput('')
                       setIsManualPortChange(true)
+                      return
+                    }
+                    const port = Number(v)
+                    if (Number.isInteger(port) && port >= 0 && port <= 65535) {
+                      setTproxyPortInput(port)
+                      setIsManualPortChange(true)
+                      void patchAppConfig({ showTproxyPort: port })
+                    }
+                  }}
+                  onBlur={() => {
+                    if (tproxyPortInput === '') {
+                      setTproxyPortInput(showTproxyPort ?? tproxyPort)
                     }
                   }}
                 />
@@ -1114,11 +1185,13 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   variant="light"
                   className="ml-2"
-                  onPress={() => {
+                  onPress={async () => {
                     const randomPort = generateRandomPort()
                     setTproxyPortInput(randomPort)
-                    patchAppConfig({ showTproxyPort: randomPort })
                     setIsManualPortChange(true)
+                    if (!(await patchAppConfig({ showTproxyPort: randomPort }))) {
+                      setTproxyPortInput(showTproxyPort ?? tproxyPort)
+                    }
                   }}
                 >
                   <IoMdShuffle className="text-lg" />
@@ -1127,13 +1200,14 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   className="ml-2"
                   isSelected={enableTproxyPort}
-                  onValueChange={(value) => {
-                    patchAppConfig({ enableTproxyPort: value })
+                  onValueChange={async (value) => {
+                    if (!(await patchAppConfig({ enableTproxyPort: value }))) return
                     if (value) {
-                      const port = appConfig?.showTproxyPort ?? tproxyPort
-                      onChangeNeedRestart({ 'tproxy-port': port })
+                      await onChangeNeedRestart({
+                        'tproxy-port': appConfig?.showTproxyPort ?? tproxyPort
+                      })
                     } else {
-                      onChangeNeedRestart({ 'tproxy-port': 0 })
+                      await onChangeNeedRestart({ 'tproxy-port': 0 })
                     }
                   }}
                 />
@@ -1190,12 +1264,7 @@ const Mihomo: React.FC = () => {
                 title={t('common.generateSecret')}
                 variant="light"
                 onPress={() => {
-                  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-                  const randomSecret = Array.from(
-                    { length: 8 },
-                    () => chars[Math.floor(Math.random() * chars.length)]
-                  ).join('')
-                  setSecretInput(randomSecret)
+                  setSecretInput(generateRandomSecret())
                 }}
               >
                 <IoMdRefresh className="text-lg" />
@@ -1634,7 +1703,7 @@ const Mihomo: React.FC = () => {
               onValueChange={(v) => {
                 const num = parseInt(v)
                 if (!isNaN(num)) {
-                  patchAppConfig({ maxLogDays: num })
+                  void patchAppConfig({ maxLogDays: num })
                 }
               }}
             />
@@ -1648,13 +1717,13 @@ const Mihomo: React.FC = () => {
               onValueChange={(v) => {
                 const num = parseInt(v)
                 if (!isNaN(num)) {
-                  patchAppConfig({ maxLogFileSize: num })
+                  void patchAppConfig({ maxLogFileSize: num })
                 }
               }}
-              onBlur={(e) => {
+              onBlur={async (e) => {
                 const num = parseInt(e.target.value)
                 if (isNaN(num) || num < 1) {
-                  patchAppConfig({ maxLogFileSize: 1 })
+                  await patchAppConfig({ maxLogFileSize: 1 })
                 }
               }}
             />
@@ -1663,8 +1732,8 @@ const Mihomo: React.FC = () => {
             <Switch
               size="sm"
               isSelected={disableCoreLog}
-              onValueChange={(v) => {
-                patchAppConfig({ disableCoreLog: v })
+              onValueChange={async (v) => {
+                await patchAppConfig({ disableCoreLog: v })
               }}
             />
           </SettingItem>

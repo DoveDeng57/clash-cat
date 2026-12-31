@@ -1,6 +1,7 @@
-import { copyFile, readdir, readFile } from 'fs/promises'
+import { copyFile, mkdir, readdir, readFile, stat } from 'fs/promises'
 import path from 'path'
 import { existsSync } from 'fs'
+import { randomBytes } from 'crypto'
 import AdmZip from 'adm-zip'
 import { t } from 'i18next'
 import { themesDir } from '../utils/dirs'
@@ -9,6 +10,11 @@ import { getControledMihomoConfig } from '../config'
 import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { mainWindow } from '../window'
 import { atomicWriteFile } from '../utils/safeFile'
+import {
+  assertClassicFileName,
+  assertThemeImportFiles,
+  MAX_THEME_FILE_BYTES
+} from '../utils/pathGuard'
 import { floatingWindow } from './floatingWindow'
 
 let insertedCSSKeyMain: string | undefined = undefined
@@ -52,21 +58,36 @@ export async function fetchThemes(): Promise<void> {
 }
 
 export async function importThemes(files: string[]): Promise<void> {
+  assertThemeImportFiles(files)
   for (const file of files) {
-    if (existsSync(file))
-      await copyFile(
-        file,
-        path.join(themesDir(), `${new Date().getTime().toString(16)}-${path.basename(file)}`)
+    if (!existsSync(file)) continue
+    const info = await stat(file)
+    if (!info.isFile()) throw new Error('Theme file is not a regular file')
+    if (info.size > MAX_THEME_FILE_BYTES) {
+      throw new Error(`Theme file exceeds maximum size (${MAX_THEME_FILE_BYTES} bytes)`)
+    }
+  }
+  await mkdir(themesDir(), { recursive: true })
+  for (const file of files) {
+    if (!existsSync(file)) continue
+    await copyFile(
+      file,
+      path.join(
+        themesDir(),
+        `${Date.now().toString(16)}-${randomBytes(4).toString('hex')}-${path.basename(file)}`
       )
+    )
   }
 }
 
 export async function readTheme(theme: string): Promise<string> {
+  assertClassicFileName(theme, '.css')
   if (!existsSync(path.join(themesDir(), theme))) return ''
   return await readFile(path.join(themesDir(), theme), 'utf-8')
 }
 
 export async function writeTheme(theme: string, css: string): Promise<void> {
+  assertClassicFileName(theme, '.css')
   await atomicWriteFile(path.join(themesDir(), theme), css)
 }
 

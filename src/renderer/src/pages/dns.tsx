@@ -158,18 +158,20 @@ const DNS: React.FC = () => {
   const onSave = async (patch: Partial<IMihomoConfig>): Promise<void> => {
     const nextNameserverPolicy = getNameserverPolicy()
     try {
-      await patchAppConfig({
+      const appConfigOk = await patchAppConfig({
         nameserverPolicy: nextNameserverPolicy,
         useNameserverPolicy: values.useNameserverPolicy
       })
-      setChanged(false)
-      await patchControledMihomoConfig({
+      if (!appConfigOk) return
+      const coreConfigOk = await patchControledMihomoConfig({
         ...patch,
         dns: patch.dns ? { ...patch.dns, 'nameserver-policy': nextNameserverPolicy } : patch.dns
       })
+      if (!coreConfigOk) return
       if (controlDns) {
         await mihomoHotReloadConfig()
       }
+      setChanged(false)
     } catch (e) {
       showErrorSync(e, t('common.error.dnsConfigSaveFailed'))
     }
@@ -240,8 +242,8 @@ const DNS: React.FC = () => {
           <Switch
             size="sm"
             isSelected={disableDnsOverrideGuard}
-            onValueChange={(v) => {
-              void patchAppConfig({ disableDnsOverrideGuard: v })
+            onValueChange={async (v) => {
+              await patchAppConfig({ disableDnsOverrideGuard: v })
             }}
           />
         </SettingItem>

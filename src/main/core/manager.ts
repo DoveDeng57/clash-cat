@@ -111,7 +111,10 @@ export { isElevationCancelledError } from './linuxElevation'
 
 const execFilePromise = promisify(execFile)
 const coreHookTimeout = 30000
-const automaticRestartDelay = 750
+const automaticRestartInitialDelay = 1000
+const automaticRestartMaxDelay = 60000
+const automaticRestartMaxAttempts = 8
+const automaticRestartStableWindowMs = 60000
 // macOS 释放 utun 通常需要 1-2 秒；等待 3 秒后再升级为 SIGKILL，
 // 避免新核心启动时旧核心仍占用虚拟网卡。
 const coreShutdownTimeout = 3000
@@ -151,6 +154,10 @@ interface QueuedRestart {
 }
 let cancelActiveStartup: ((reason: Error) => void) | null = null
 let automaticRestartController: AbortController | null = null
+let automaticRestartAttempt = 0
+let automaticRestartInFlight: Promise<void> | null = null
+let automaticRestartWaitingForRetry = false
+let automaticRestartStableTimer: ReturnType<typeof setTimeout> | null = null
 let activeTunErrorHandler: TunErrorHandler | null = null
 const notifiedTailscaleAuthKeys = new Set<string>()
 const tailscaleAuthKeysByName = new Map<string, Set<string>>()
@@ -232,6 +239,45 @@ function runCoreOperation<T>(operation: () => Promise<T>): Promise<T> {
 function cancelAutomaticRestart(): void {
   automaticRestartController?.abort()
   automaticRestartController = null
+  automaticRestartWaitingForRetry = false
+  automaticRestartAttempt = 0
+  if (automaticRestartStableTimer) {
+    clearTimeout(automaticRestartStableTimer)
+    automaticRestartStableTimer = null
+  }
+}
+
+function abortableRestartDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('Automatic core restart waiting was cancelled'))
+      return
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new Error('Automatic core restart waiting was cancelled'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function scheduleAutomaticRestartStableReset(): void {
+  if (automaticRestartStableTimer) clearTimeout(automaticRestartStableTimer)
+  automaticRestartStableTimer = setTimeout(() => {
+    automaticRestartStableTimer = null
+    automaticRestartAttempt = 0
+  }, automaticRestartStableWindowMs)
+}
+
+function notifyAutomaticRestartStopped(error: unknown): void {
+  const message = `Automatic core restart stopped after ${automaticRestartMaxAttempts} failed attempts: ${error instanceof Error ? error.message : String(error)}`
+  managerLogger.error(message)
+  showErrorBoxAsync('mihomo.error.coreStartFailed', message)
+  mainWindow?.webContents.send('coreRestartFailed', { message })
 }
 
 function shellQuote(value: string): string {
@@ -1505,27 +1551,85 @@ function trackCoreRestart(operation: () => Promise<void>): Promise<void> {
 
 async function restartCoreAfterUnexpectedExit(): Promise<void> {
   ensureCoreOperationAllowed()
-  const controller = new AbortController()
-  automaticRestartController = controller
-  try {
-    await trackCoreRestart(async () => {
-      try {
-        await restartCoreOnce(true)
-      } catch (error) {
-        if (controller.signal.aborted || coreOperationPhase === 'shutting-down') throw error
+  if (automaticRestartInFlight) return automaticRestartInFlight
 
-        managerLogger.warn('Automatic core restart failed (attempt 1/2), retrying', error)
-        await delay(automaticRestartDelay, undefined, { signal: controller.signal })
-        await restartCoreOnce(true)
-      }
-    })
-  } finally {
-    if (automaticRestartController === controller) automaticRestartController = null
+  if (automaticRestartStableTimer) {
+    clearTimeout(automaticRestartStableTimer)
+    automaticRestartStableTimer = null
   }
+
+  const recovery = (async () => {
+    let lastError: unknown
+    while (true) {
+      if (automaticRestartAttempt >= automaticRestartMaxAttempts) {
+        const error = new Error(
+          `Automatic core restart stopped after ${automaticRestartMaxAttempts} failed attempts`,
+          lastError === undefined ? undefined : { cause: lastError }
+        )
+        notifyAutomaticRestartStopped(lastError ?? error)
+        throw error
+      }
+
+      const delayMs = Math.min(
+        automaticRestartInitialDelay * 2 ** automaticRestartAttempt,
+        automaticRestartMaxDelay
+      )
+      automaticRestartAttempt += 1
+      const attempt = automaticRestartAttempt
+      const controller = new AbortController()
+      automaticRestartController = controller
+      automaticRestartWaitingForRetry = true
+      try {
+        managerLogger.warn(
+          `Core exited unexpectedly, automatic restart attempt ${attempt}/${automaticRestartMaxAttempts} in ${delayMs}ms`
+        )
+        await abortableRestartDelay(delayMs, controller.signal)
+      } catch (error) {
+        if (coreOperationPhase === 'shutting-down') {
+          throw new Error(
+            'Automatic core restart cancelled because the application is shutting down'
+          )
+        }
+        managerLogger.info('Automatic core restart waiting was cancelled', error)
+        return
+      } finally {
+        automaticRestartWaitingForRetry = false
+        if (automaticRestartController === controller) automaticRestartController = null
+      }
+
+      if (coreOperationPhase === 'shutting-down') {
+        throw new Error('Automatic core restart cancelled because the application is shutting down')
+      }
+
+      try {
+        await trackCoreRestart(() => restartCoreOnce(true))
+        scheduleAutomaticRestartStableReset()
+        return
+      } catch (error) {
+        lastError = error
+        managerLogger.warn(
+          `Automatic core restart attempt ${attempt}/${automaticRestartMaxAttempts} failed`,
+          error
+        )
+        if (automaticRestartAttempt >= automaticRestartMaxAttempts) {
+          notifyAutomaticRestartStopped(error)
+          throw new Error(
+            `Automatic core restart stopped after ${automaticRestartMaxAttempts} failed attempts`,
+            { cause: error }
+          )
+        }
+      }
+    }
+  })().finally(() => {
+    if (automaticRestartInFlight === recovery) automaticRestartInFlight = null
+  })
+  automaticRestartInFlight = recovery
+  return recovery
 }
 
 export function restartCore(forceStop = false): Promise<void> {
   ensureCoreOperationAllowed()
+  cancelAutomaticRestart()
   if (!pendingRestart) return runTrackedRestart(() => restartCoreOnce(forceStop))
   // 重启已在进行：并入排队项，等当前一步完成后按最新配置再重启一次
   if (queuedRestart) {
@@ -1538,6 +1642,7 @@ export function restartCore(forceStop = false): Promise<void> {
 
 // 保持核心运行
 export async function keepCoreAlive(): Promise<boolean> {
+  if (automaticRestartWaitingForRetry) return false
   try {
     const detachedViaHelper = await runCoreOperation(async () => {
       if (activeLease?.owner !== 'helper' || !activeLease.isRunning()) {

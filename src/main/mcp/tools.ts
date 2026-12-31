@@ -81,14 +81,13 @@ let mutationPending = false
 function result(value: unknown): CallToolResult {
   const output = value === undefined ? { success: true } : value
   const text = JSON.stringify(output)
-  const payload: CallToolResult = {
+  if (text.length > MAX_RESULT_BYTES) {
+    throw new ToolError('Result is too large. Use a smaller page size.', 'RESULT_TOO_LARGE')
+  }
+  return {
     content: [{ type: 'text', text }],
     structuredContent: { result: output }
   }
-  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_RESULT_BYTES) {
-    throw new ToolError('Result is too large. Use a smaller page size.', 'RESULT_TOO_LARGE')
-  }
-  return payload
 }
 
 function page<T>(items: T[], { offset, limit }: { offset: number; limit: number }) {
@@ -254,18 +253,26 @@ export function createMcpServer(expectedToken?: string, requestSignal?: AbortSig
             }
           }
           if (mutation) {
-            const { token: approvedToken } = await requireWriteAccess(expectedToken)
+            const { token: approvedToken, autoApprove } = await requireWriteAccess(expectedToken)
             if (mutationPending)
               throw new ToolError('Another MCP operation is awaiting completion.', 'BUSY')
             mutationPending = true
             locked = true
-            const summary = await mutation.summary(args)
-            if (extra.signal.aborted || requestSignal?.aborted)
-              throw new ToolError('Operation was cancelled.', 'CANCELLED')
+            let summary: string | undefined
+            if (!autoApprove) {
+              summary = await mutation.summary(args)
+              if (extra.signal.aborted || requestSignal?.aborted)
+                throw new ToolError('Operation was cancelled.', 'CANCELLED')
+            }
             const policy = await requireWriteAccess(approvedToken)
             if (extra.signal.aborted || requestSignal?.aborted)
               throw new ToolError('Operation was cancelled.', 'CANCELLED')
-            if (!policy.autoApprove) await approveMutation(summary, extra.signal)
+            if (!policy.autoApprove) {
+              summary ??= await mutation.summary(args)
+              if (extra.signal.aborted || requestSignal?.aborted)
+                throw new ToolError('Operation was cancelled.', 'CANCELLED')
+              await approveMutation(summary, extra.signal)
+            }
             if (extra.signal.aborted || requestSignal?.aborted)
               throw new ToolError('Operation was cancelled.', 'CANCELLED')
             // Recheck settings even when no confirmation dialog was needed.

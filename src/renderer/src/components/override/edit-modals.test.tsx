@@ -54,10 +54,11 @@ vi.mock('../base/base-editor', () => ({ BaseEditor: 'BaseEditor' }))
 vi.mock('../base/base-setting-item', () => ({ default: 'SettingItem' }))
 
 type ButtonProps = { isLoading?: boolean; onPress: () => Promise<void> }
+type ElementProps = { children?: ReactNode; isInvalid?: boolean; errorMessage?: string }
 
-function elements(node: ReactNode): Array<ReactElement<{ children?: ReactNode }>> {
+function elements(node: ReactNode): Array<ReactElement<ElementProps>> {
   if (Array.isArray(node)) return node.flatMap(elements)
-  if (!isValidElement<{ children?: ReactNode }>(node)) return []
+  if (!isValidElement<ElementProps>(node)) return []
   return [node, ...elements(node.props.children)]
 }
 
@@ -121,6 +122,27 @@ describe('override info editor', () => {
 
     expect(ipc.mihomoHotReloadConfig).toHaveBeenCalledOnce()
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('rejects invalid remote URLs before calling update and shows the error', async () => {
+    const updateOverrideItem = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    hooks.state[0] = {
+      ...item,
+      type: 'remote',
+      url: 'file:///etc/passwd'
+    }
+
+    await button(renderInfo(updateOverrideItem, onClose), 'common.save').onPress()
+
+    expect(updateOverrideItem).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledWith('Override URL must use https://')
+    const input = elements(renderInfo(updateOverrideItem, onClose)).find(
+      (element) => element.type === 'Input' && 'isInvalid' in element.props
+    )
+    expect(input?.props.isInvalid).toBe(true)
+    expect(input?.props.errorMessage).toBe('Override URL must use https://')
   })
 
   it('shows the save as loading and reports a failed reload without closing', async () => {

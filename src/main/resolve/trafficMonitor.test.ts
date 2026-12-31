@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startMonitor, stopMonitor } from './trafficMonitor'
 
@@ -10,7 +11,9 @@ const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(),
   getAppConfig: vi.fn(),
   verifyProcessOwner: vi.fn(),
-  isPidAlive: vi.fn()
+  isPidAlive: vi.fn(),
+  loggerError: vi.fn(),
+  loggerInfo: vi.fn()
 }))
 
 vi.mock('child_process', () => ({ spawn: mocks.spawn, execFile: mocks.execFile }))
@@ -29,6 +32,14 @@ vi.mock('../core/process', () => ({
   isPidAlive: mocks.isPidAlive,
   verifyProcessOwner: mocks.verifyProcessOwner
 }))
+vi.mock('../utils/logger', () => ({
+  trafficLogger: {
+    error: mocks.loggerError,
+    info: mocks.loggerInfo,
+    warn: vi.fn(),
+    debug: vi.fn()
+  }
+}))
 
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')
 const alive = new Set<number>()
@@ -37,16 +48,19 @@ let killSpy: ReturnType<typeof vi.spyOn>
 
 function fakeChild(pid: number): unknown {
   alive.add(pid)
-  return {
+  const emitter = new EventEmitter()
+  const child = Object.assign(emitter, {
     pid,
-    // like a real ChildProcess, exitCode is set once the process has exited
-    get exitCode(): number | null {
-      return alive.has(pid) ? null : 0
-    },
     signalCode: null,
     unref: vi.fn(),
     kill: vi.fn(() => alive.delete(pid))
-  }
+  })
+  // like a real ChildProcess, exitCode is set once the process has exited
+  Object.defineProperty(child, 'exitCode', {
+    get: (): number | null => (alive.has(pid) ? null : 0),
+    configurable: true
+  })
+  return child
 }
 
 function closeGracefully(): void {
@@ -265,5 +279,29 @@ describe('startMonitor', () => {
     expect(mocks.verifyProcessOwner).toHaveBeenCalledTimes(2)
     expect(hardKills()).toEqual([])
     expect(alive.has(42)).toBe(true)
+  })
+
+  it('logs spawn errors without unhandled exceptions and cleans the pid file', async () => {
+    await startMonitor(true)
+    const proc = mocks.spawn.mock.results[0].value as EventEmitter
+    expect(mocks.writeFile).toHaveBeenCalledWith('C:\\data\\monitor.pid', expect.any(String))
+    expect(() =>
+      proc.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+    ).not.toThrow()
+    await Promise.resolve()
+    expect(mocks.loggerError).toHaveBeenCalled()
+    expect(mocks.rm).toHaveBeenCalledWith('C:\\data\\monitor.pid')
+    // The failed child is forgotten: stopping does not try to kill it.
+    await stopMonitor()
+    expect(proc.listenerCount('exit')).toBe(1)
+  })
+
+  it('cleans the pid file when a detached monitor exits on its own', async () => {
+    await startMonitor(true)
+    const proc = mocks.spawn.mock.results[0].value as EventEmitter
+    proc.emit('exit', 0, null)
+    await Promise.resolve()
+    expect(mocks.rm).toHaveBeenCalledWith('C:\\data\\monitor.pid')
+    expect(mocks.loggerInfo).toHaveBeenCalled()
   })
 })

@@ -16,7 +16,7 @@ import PluginInstallModal from '@renderer/components/plugins/plugin-install-moda
 import EditInfoModal from '@renderer/components/profiles/edit-info-modal'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
 import { usePluginConfig } from '@renderer/hooks/use-plugin-config'
-import { getFilePath, getLocalConfig, readTextFile, updatePluginProfile } from '@renderer/utils/ipc'
+import { getLocalConfig, selectTextFileForImport, updatePluginProfile } from '@renderer/utils/ipc'
 import type { KeyboardEvent } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MdContentPaste } from 'react-icons/md'
@@ -58,6 +58,7 @@ const Profiles: React.FC = () => {
   const importingRef = useRef(false)
   const addProfileItemRef = useRef(addProfileItem)
   const [, setNow] = useState(new Date())
+  const [editingProfileIds, setEditingProfileIds] = useState<Set<string>>(() => new Set())
   const { pluginConfig, mutatePluginConfig } = usePluginConfig()
   const localIds = [
     ...new Set(items.flatMap((item) => (item.nodeSource ? [item.nodeSource.localProfileId] : [])))
@@ -185,8 +186,7 @@ const Profiles: React.FC = () => {
         const name = file?.name.toLowerCase() ?? ''
         if (name.endsWith('.yml') || name.endsWith('.yaml')) {
           try {
-            const path = window.api.webUtils.getPathForFile(file)
-            const content = await readTextFile(path)
+            const content = await file.text()
             await addProfileItemRef.current({
               name: file.name,
               type: 'local',
@@ -219,10 +219,23 @@ const Profiles: React.FC = () => {
     }
   }, [])
 
+  const handleProfileModalOpenChange = useCallback((id: string, open: boolean): void => {
+    setEditingProfileIds((prev) => {
+      if (prev.has(id) === open) return prev
+      const next = new Set(prev)
+      if (open) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+
+  const refreshPaused = Boolean(importItem) || showPluginImport || editingProfileIds.size > 0
+
   useEffect(() => {
+    if (refreshPaused) return
     const timer = setInterval(() => setNow(new Date()), 30000)
     return () => clearInterval(timer)
-  }, [])
+  }, [refreshPaused])
 
   useEffect(() => {
     setSortedItems(items)
@@ -256,18 +269,23 @@ const Profiles: React.FC = () => {
             isIconOnly
             onPress={async () => {
               setUpdating(true)
-              for (const item of items) {
-                if (item.id === current) continue
-                if (item.type === 'remote') await addProfileItem(item)
-                else if (item.pluginId) await updatePluginProfile(item.pluginId, true)
+              try {
+                for (const item of items) {
+                  if (item.id === current) continue
+                  if (item.type === 'remote') await addProfileItem(item)
+                  else if (item.pluginId) await updatePluginProfile(item.pluginId, true)
+                }
+                const currentItem = items.find((item) => item.id === current)
+                if (currentItem && currentItem.type === 'remote') {
+                  await addProfileItem(currentItem)
+                } else if (currentItem?.pluginId) {
+                  await updatePluginProfile(currentItem.pluginId, true)
+                }
+              } catch (e) {
+                toast.error(String(e))
+              } finally {
+                setUpdating(false)
               }
-              const currentItem = items.find((item) => item.id === current)
-              if (currentItem && currentItem.type === 'remote') {
-                await addProfileItem(currentItem)
-              } else if (currentItem?.pluginId) {
-                await updatePluginProfile(currentItem.pluginId, true)
-              }
-              setUpdating(false)
             }}
           >
             <IoMdRefresh className={`text-lg ${updating ? 'animate-spin' : ''}`} />
@@ -341,14 +359,12 @@ const Profiles: React.FC = () => {
                 onAction={async (key) => {
                   if (key === 'open') {
                     try {
-                      const files = await getFilePath(['yml', 'yaml'])
-                      if (files?.length) {
-                        const content = await readTextFile(files[0])
-                        const fileName = files[0].split('/').pop()?.split('\\').pop()
+                      const selected = await selectTextFileForImport(['yml', 'yaml'])
+                      if (selected) {
                         await addProfileItem({
-                          name: fileName,
+                          name: selected.name,
                           type: 'local',
-                          file: content
+                          file: selected.content
                         })
                       }
                     } catch (e) {
@@ -420,6 +436,7 @@ const Profiles: React.FC = () => {
                 removeProfileItem={removeProfileItem}
                 mutateProfileConfig={mutateProfileConfig}
                 info={item}
+                onModalOpenChange={(open) => handleProfileModalOpenChange(item.id, open)}
                 onPress={async () => {
                   await changeCurrentProfile(item.id)
                 }}

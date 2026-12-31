@@ -13,7 +13,7 @@ const { Provider, useConfig } = createConfigContext<IAppConfig>({
 interface AppConfigContextType {
   appConfig: IAppConfig | undefined
   mutateAppConfig: () => void
-  patchAppConfig: (value: Partial<IAppConfig>) => Promise<void>
+  patchAppConfig: (value: Partial<IAppConfig>) => Promise<boolean>
 }
 
 export const AppConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -29,11 +29,13 @@ const AppConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ children }
   const { t } = useTranslation()
 
   const patchAppConfig = useCallback(
-    async (value: Partial<IAppConfig>): Promise<void> => {
+    async (value: Partial<IAppConfig>): Promise<boolean> => {
       try {
         await patch(value)
+        return true
       } catch (e) {
         await showError(e, t('common.error.updateAppConfigFailed'))
+        return false
       } finally {
         mutate()
       }

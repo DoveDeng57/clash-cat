@@ -2,6 +2,7 @@ import { EventEmitter } from 'events'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
+import { pathToFileURL } from 'url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type MockBounds = { x: number; y: number; width: number; height: number }
@@ -105,6 +106,7 @@ class MockBrowserWindow extends EventEmitter {
 
 const h = vi.hoisted(() => ({
   app: null as unknown as EventEmitter,
+  shell: null as unknown as { openExternal: ReturnType<typeof vi.fn> },
   screen: null as unknown as EventEmitter & { getAllDisplays: ReturnType<typeof vi.fn> },
   powerMonitor: null as unknown as EventEmitter,
   windows: [] as MockBrowserWindow[],
@@ -123,13 +125,15 @@ const h = vi.hoisted(() => ({
   getAppConfigImpl: null as null | (() => Promise<Record<string, unknown>>),
   quitWithoutCore: vi.fn(async () => {}),
   dataDir: '',
-  autoReady: true
+  autoReady: true,
+  showMessageBox: vi.fn(async () => ({ response: 0 }))
 }))
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('events')
   h.app = new EventEmitter()
   h.powerMonitor = new EventEmitter()
+  h.shell = { openExternal: vi.fn() }
   h.screen = Object.assign(new EventEmitter(), {
     getAllDisplays: vi.fn(() => h.displays)
   })
@@ -137,8 +141,9 @@ vi.mock('electron', async () => {
     app: h.app,
     screen: h.screen,
     powerMonitor: h.powerMonitor,
+    dialog: { showMessageBox: h.showMessageBox },
     Menu: { setApplicationMenu: vi.fn() },
-    shell: { openExternal: vi.fn() },
+    shell: h.shell,
     BrowserWindow: class extends MockBrowserWindow {
       constructor(options?: Partial<MockBounds> & { show?: boolean }) {
         super(options)
@@ -185,9 +190,11 @@ async function loadWindowModule(platform: NodeJS.Platform = 'win32') {
 beforeEach(() => {
   vi.resetModules()
   h.windows.length = 0
+  h.shell?.openExternal.mockClear()
   h.autoReady = true
   h.getAppConfigImpl = null
   h.quitWithoutCore.mockReset().mockResolvedValue(undefined)
+  h.showMessageBox.mockReset().mockResolvedValue({ response: 0 })
   h.displays = [
     {
       bounds: { x: 0, y: 0, width: 1920, height: 1080 },
@@ -434,5 +441,120 @@ describe('main window remote desktop & GPU surface recovery', () => {
     expect(fourth.destroyed).toBe(false)
     expect(fourth.visible).toBe(true)
     expect(fourth.webContents.invalidate).toHaveBeenCalled()
+  })
+
+  it('retries main-frame load failures with exponential backoff and stops after five failures', async () => {
+    vi.useFakeTimers()
+    try {
+      const winMod = await loadWindowModule('win32')
+      await winMod.createWindow()
+      const webContents = h.windows[0].webContents
+
+      webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'http://localhost', true)
+      webContents.emit(
+        'did-fail-load',
+        {},
+        -105,
+        'ERR_NAME_NOT_RESOLVED',
+        'http://localhost',
+        false
+      )
+      await vi.advanceTimersByTimeAsync(35000)
+      expect(webContents.reload).not.toHaveBeenCalled()
+
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(webContents.reload).toHaveBeenCalledTimes(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(webContents.reload).toHaveBeenCalledTimes(1)
+
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(webContents.reload).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(webContents.reload).toHaveBeenCalledTimes(2)
+
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(webContents.reload).toHaveBeenCalledTimes(3)
+
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(webContents.reload).toHaveBeenCalledTimes(4)
+
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(webContents.reload).toHaveBeenCalledTimes(4)
+      expect(h.showMessageBox).toHaveBeenCalledTimes(1)
+      expect(winMod.calculateLoadRetryDelay(1)).toBe(1000)
+      expect(winMod.calculateLoadRetryDelay(2)).toBe(2000)
+      expect(winMod.calculateLoadRetryDelay(3)).toBe(4000)
+      expect(winMod.calculateLoadRetryDelay(6)).toBe(30000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resets load failure backoff after did-finish-load', async () => {
+    vi.useFakeTimers()
+    try {
+      const winMod = await loadWindowModule('win32')
+      await winMod.createWindow()
+      const webContents = h.windows[0].webContents
+
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(webContents.reload).toHaveBeenCalledTimes(1)
+
+      webContents.emit('did-finish-load')
+      webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://localhost', true)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(webContents.reload).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(webContents.reload).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('main window navigation hardening', () => {
+  it('allows the app entry and blocks untrusted navigations while opening external http links', async () => {
+    const winMod = await loadWindowModule('win32')
+    await winMod.createWindow()
+    const webContents = h.windows[0].webContents
+    const allowed = pathToFileURL(path.resolve('src/renderer/index.html')).toString()
+
+    const allowedEvent = { preventDefault: vi.fn(), url: `${allowed}#/proxies` }
+    webContents.emit('will-navigate', allowedEvent, allowedEvent.url)
+    expect(allowedEvent.preventDefault).not.toHaveBeenCalled()
+
+    const externalEvent = { preventDefault: vi.fn(), url: 'https://example.com/docs' }
+    webContents.emit('will-navigate', externalEvent, externalEvent.url)
+    expect(externalEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(h.shell.openExternal).toHaveBeenCalledWith('https://example.com/docs')
+
+    const untrustedFileEvent = { preventDefault: vi.fn(), url: 'file:///C:/evil.html' }
+    webContents.emit('will-navigate', untrustedFileEvent, untrustedFileEvent.url)
+    expect(untrustedFileEvent.preventDefault).toHaveBeenCalledTimes(1)
+
+    const dataEvent = { preventDefault: vi.fn(), url: 'data:text/html,<script>1</script>' }
+    webContents.emit('will-navigate', dataEvent, dataEvent.url)
+    expect(dataEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(h.shell.openExternal).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks untrusted subframe navigation', async () => {
+    const winMod = await loadWindowModule('win32')
+    await winMod.createWindow()
+    const webContents = h.windows[0].webContents
+
+    const subframeEvent = {
+      preventDefault: vi.fn(),
+      url: 'https://evil.example/frame',
+      isMainFrame: false
+    }
+    webContents.emit('will-frame-navigate', subframeEvent)
+    expect(subframeEvent.preventDefault).toHaveBeenCalledTimes(1)
   })
 })

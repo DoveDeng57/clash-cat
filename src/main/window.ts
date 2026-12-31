@@ -1,6 +1,16 @@
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import { readFileSync } from 'fs'
-import { app, BrowserWindow, Menu, powerMonitor, screen, shell, type IpcMainEvent } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  powerMonitor,
+  screen,
+  shell,
+  type IpcMainEvent
+} from 'electron'
 import { is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { getAppConfig } from './config'
@@ -10,6 +20,8 @@ import { dataDir } from './utils/dirs'
 import { mainWindowLogger } from './utils/logger'
 import { atomicWriteFileSync } from './utils/safeFile'
 import { isHttpUrl } from './utils/url'
+import { installNavigationGuard } from './utils/navigationGuard'
+import { registerTrustedWebContents, unregisterTrustedWebContents } from './utils/trustedContents'
 
 interface WindowState {
   width: number
@@ -324,6 +336,17 @@ async function createWindowWithRecovery(): Promise<void> {
   }
 }
 
+const MAIN_WINDOW_LOAD_FAILURE_LIMIT = 5
+const MAIN_WINDOW_LOAD_RETRY_INITIAL_DELAY = 1000
+const MAIN_WINDOW_LOAD_RETRY_MAX_DELAY = 30000
+
+export function calculateLoadRetryDelay(failureCount: number): number {
+  return Math.min(
+    MAIN_WINDOW_LOAD_RETRY_INITIAL_DELAY * 2 ** Math.max(0, failureCount - 1),
+    MAIN_WINDOW_LOAD_RETRY_MAX_DELAY
+  )
+}
+
 async function createWindowInternal(): Promise<void> {
   const {
     useWindowFrame = false,
@@ -364,13 +387,24 @@ async function createWindowInternal(): Promise<void> {
       preload: join(__dirname, '../preload/index.cjs'),
       spellcheck: false,
       sandbox: false,
-      devTools: true
+      nodeIntegration: false,
+      contextIsolation: true,
+      devTools: is.dev || process.env['CLASH_ALLOW_DEVTOOLS'] === '1'
     }
   })
 
   if (savedState.isMaximized && !silentStart) {
     mainWindow.maximize()
   }
+
+  const devRendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+  const trustedRendererUrl =
+    devRendererUrl || pathToFileURL(join(__dirname, '../renderer/index.html')).toString()
+
+  const mainContents = mainWindow.webContents
+  registerTrustedWebContents(mainContents, { allowedUrl: trustedRendererUrl })
+  installNavigationGuard(mainContents, trustedRendererUrl)
+  mainContents.once('destroyed', () => unregisterTrustedWebContents(mainContents))
 
   setupWindowEvents(mainWindow)
 
@@ -380,13 +414,56 @@ async function createWindowInternal(): Promise<void> {
 
   const initialContentPromise = waitForInitialContent(mainWindow)
 
-  // 加载失败自动重试；createWindow 不再 await load，避免阻塞内容就绪门控
-  mainWindow.webContents.on('did-fail-load', () => {
-    mainWindow?.webContents.reload()
+  // 加载失败按退避重试；createWindow 不再 await load，避免阻塞内容就绪门控
+  let loadFailureCount = 0
+  let loadRetryTimer: ReturnType<typeof setTimeout> | null = null
+  const clearLoadRetryTimer = (): void => {
+    if (!loadRetryTimer) return
+    clearTimeout(loadRetryTimer)
+    loadRetryTimer = null
+  }
+  mainContents.on('did-finish-load', () => {
+    loadFailureCount = 0
+    clearLoadRetryTimer()
   })
+  mainContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      // ERR_ABORTED 常见于导航被新加载取代，不是真实加载失败
+      if (errorCode === -3 || !isMainFrame) return
+      if (loadRetryTimer || loadFailureCount >= MAIN_WINDOW_LOAD_FAILURE_LIMIT) return
+      loadFailureCount += 1
+      if (loadFailureCount >= MAIN_WINDOW_LOAD_FAILURE_LIMIT) {
+        const message = `Main window failed to load after ${loadFailureCount} consecutive attempts`
+        void mainWindowLogger.error(
+          `${message}: ${errorDescription} (${errorCode}) ${validatedURL}`
+        )
+        void dialog
+          .showMessageBox({
+            type: 'error',
+            title: 'Failed to load window',
+            message,
+            detail: `${errorDescription} (${errorCode}) ${validatedURL}\n\nPlease check the network or configuration and restart the application.`
+          })
+          .catch(() => {})
+        return
+      }
+      const retryDelay = calculateLoadRetryDelay(loadFailureCount)
+      void mainWindowLogger.warn(
+        `Main window failed to load (attempt ${loadFailureCount}/${MAIN_WINDOW_LOAD_FAILURE_LIMIT}), retrying in ${retryDelay}ms: ${errorDescription} (${errorCode}) ${validatedURL}`
+      )
+      loadRetryTimer = setTimeout(() => {
+        loadRetryTimer = null
+        if (!mainWindow || mainWindow.isDestroyed()) return
+        if (mainWindow.webContents.isDestroyed?.()) return
+        mainWindow.webContents.reload()
+      }, retryDelay)
+    }
+  )
+  mainContents.once('destroyed', clearLoadRetryTimer)
 
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  if (devRendererUrl) {
+    void mainWindow.loadURL(devRendererUrl)
   } else {
     void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }

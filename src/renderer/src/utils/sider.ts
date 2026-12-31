@@ -37,3 +37,10 @@ export function getSiderCardRoute(card?: string): string {
 export function getSiderCardByPath(pathname: string): SiderCardKey | undefined {
   return SIDER_CARD_KEYS.find((key) => SIDER_CARD_ROUTES[key] === pathname)
 }
+
+export function calculateSiderWidth(clientX: number, narrowWidth: number): number {
+  if (clientX <= 150) return narrowWidth
+  if (clientX <= 250) return 250
+  if (clientX >= 400) return 400
+  return clientX
+}

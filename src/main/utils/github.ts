@@ -8,6 +8,7 @@ import {
   rmSync
 } from 'fs'
 import { writeFile } from 'fs/promises'
+import { randomBytes } from 'crypto'
 import { platform } from 'os'
 import { join } from 'path'
 import { createGunzip } from 'zlib'
@@ -17,28 +18,17 @@ import { getAppConfig } from '../config'
 import { specificCoreDir } from './dirs'
 import * as chromeRequest from './chromeRequest'
 import { createLogger } from './logger'
+import { KeyedWriteQueue } from './safeFile'
+import { buildGitHubDownloadUrls as buildDownloadUrls } from './githubProxy'
 
 const log = createLogger('GitHub')
 
-const GITHUB_PROXIES = [
-  'https://gh-proxy.org',
-  'https://ghfast.top',
-  'https://down.clashparty.org',
-  'https://download.mihomo.party'
-]
-
 function cleanupTempFile(path: string): void {
   try {
-    if (existsSync(path)) rmSync(path)
+    if (existsSync(path)) rmSync(path, { recursive: true, force: true })
   } catch (error) {
     log.warn(`Failed to remove temporary file ${path}`, error)
   }
-}
-
-function buildDownloadUrls(githubUrl: string, proxyPref = ''): string[] {
-  if (proxyPref === 'direct') return [githubUrl]
-  if (proxyPref && proxyPref !== 'auto') return [`${proxyPref}/${githubUrl}`]
-  return [...GITHUB_PROXIES.map((p) => `${p}/${githubUrl}`), githubUrl]
 }
 
 export interface GitHubTag {
@@ -60,15 +50,47 @@ const GITHUB_API_CONFIG = {
   TAGS_PER_PAGE: 100
 }
 
-const PLATFORM_MAP: Record<string, string> = {
-  'win32-x64': 'mihomo-windows-amd64-compatible',
-  'win32-ia32': 'mihomo-windows-386',
-  'win32-arm64': 'mihomo-windows-arm64',
-  'darwin-x64': 'mihomo-darwin-amd64-compatible',
+const CORE_ASSET_MAP: Record<string, string> = {
+  'win-386': 'mihomo-windows-386',
+  'win-amd64': 'mihomo-windows-amd64-compatible',
+  'win-arm64': 'mihomo-windows-arm64',
+  'darwin-amd64': 'mihomo-darwin-amd64-compatible',
   'darwin-arm64': 'mihomo-darwin-arm64',
-  'linux-x64': 'mihomo-linux-amd64-compatible',
+  'linux-386': 'mihomo-linux-386',
+  'linux-amd64': 'mihomo-linux-amd64-compatible',
+  'linux-armv6': 'mihomo-linux-armv6',
+  'linux-armv7': 'mihomo-linux-armv7',
   'linux-arm64': 'mihomo-linux-arm64'
 }
+
+function normalizePlatform(plat: string): string {
+  if (plat === 'win32' || plat === 'windows') return 'win'
+  return plat
+}
+
+function getArmVersion(): string {
+  const config = process.config as { variables?: { arm_version?: string | number } } | undefined
+  return String(config?.variables?.arm_version ?? '') === '6' ? 'armv6' : 'armv7'
+}
+
+function normalizeArch(arch: string): string {
+  if (arch === 'x64' || arch === 'amd64' || arch === 'x86_64') return 'amd64'
+  if (arch === 'ia32' || arch === 'x86' || arch === '386') return '386'
+  if (arch === 'aarch64') return 'arm64'
+  if (arch === 'arm') return getArmVersion()
+  return arch
+}
+
+export function getMihomoCoreAssetName(plat: string, arch: string): string {
+  const key = `${normalizePlatform(plat)}-${normalizeArch(arch)}`
+  const name = CORE_ASSET_MAP[key]
+  if (!name) {
+    throw new Error(`Unsupported platform "${plat}-${arch}"`)
+  }
+  return name
+}
+
+const installLocks = new KeyedWriteQueue()
 
 const versionCache = new Map<string, VersionCache>()
 
@@ -178,30 +200,31 @@ export async function downloadGitHubAsset(url: string, outputPath: string): Prom
  * @param version 版本号
  */
 export async function installMihomoCore(version: string): Promise<void> {
+  return installLocks.run('mihomo-specific', () => installMihomoCoreUnlocked(version))
+}
+
+async function installMihomoCoreUnlocked(version: string): Promise<void> {
+  const plat = platform()
+  const arch = process.arch
+  const name = getMihomoCoreAssetName(plat, arch)
+  const isWin = plat === 'win32'
+  const urlExt = isWin ? 'zip' : 'gz'
+  const coreDir = specificCoreDir()
+  const targetFile = `mihomo-specific${isWin ? '.exe' : ''}`
+  const targetPath = join(coreDir, targetFile)
+  const tempDir = join(
+    coreDir,
+    `.tmp-${targetFile}-${process.pid}-${randomBytes(8).toString('hex')}`
+  )
+
   try {
     log.info(`Installing mihomo core version ${version}`)
 
-    const plat = platform()
-    const arch = process.arch
-
-    // 映射平台和架构到 GitHub Release 文件名
-    const key = `${plat}-${arch}`
-    const name = PLATFORM_MAP[key]
-
-    if (!name) {
-      throw new Error(`Unsupported platform "${plat}-${arch}"`)
-    }
-
-    const isWin = plat === 'win32'
-    const urlExt = isWin ? 'zip' : 'gz'
     const downloadURL = `https://github.com/MetaCubeX/mihomo/releases/download/${version}/${name}-${version}.${urlExt}`
-
-    const coreDir = specificCoreDir()
     mkdirSync(coreDir, { recursive: true })
-    const tempZip = join(coreDir, `temp-core.${urlExt}`)
+    mkdirSync(tempDir, { recursive: true })
+    const tempZip = join(tempDir, `temp-core.${urlExt}`)
     const exeFile = `${name}${isWin ? '.exe' : ''}`
-    const targetFile = `mihomo-specific${isWin ? '.exe' : ''}`
-    const targetPath = join(coreDir, targetFile)
 
     // 如果目标文件已存在，先停止核心
     if (existsSync(targetPath)) {
@@ -231,7 +254,7 @@ export async function installMihomoCore(version: string): Promise<void> {
       // 先解压到临时文件再原子替换：直接往 targetPath 写的话，解压中途失败
       // 会把原本可用的内核截断成半个文件，用户连回退都没得回退。
       log.debug(`Extracting GZ file ${tempZip}`)
-      const stagingPath = `${targetPath}.download`
+      const stagingPath = join(tempDir, targetFile)
       const readStream = createReadStream(tempZip)
       const writeStream = createWriteStream(stagingPath)
 
@@ -276,18 +299,13 @@ export async function installMihomoCore(version: string): Promise<void> {
       }
     }
 
-    // 清理临时文件
-    log.debug(`Cleaning up temporary file ${tempZip}`)
-    cleanupTempFile(tempZip)
-
     log.info(`Successfully installed mihomo core version ${version}`)
   } catch (error) {
-    // 解压失败时下载的压缩包会一直留在内核目录里，每次重试再落一份
-    cleanupTempFile(join(specificCoreDir(), `temp-core.zip`))
-    cleanupTempFile(join(specificCoreDir(), `temp-core.gz`))
     log.error('Failed to install mihomo core', error)
     throw new Error(
       `Failed to install core: ${error instanceof Error ? error.message : String(error)}`
     )
+  } finally {
+    cleanupTempFile(tempDir)
   }
 }

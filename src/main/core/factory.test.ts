@@ -289,4 +289,30 @@ describe('JS override script', () => {
     expect(config['mixed-port']).toBe(7891)
     expectScriptApplied()
   })
+
+  it('supports async main overrides', async () => {
+    addJsOverride('async-main', [
+      'async function main(config) {',
+      "  config['mixed-port'] = 7892",
+      '  return config',
+      '}'
+    ])
+
+    const config = await generatedConfig()
+
+    expect(config['mixed-port']).toBe(7892)
+    expectScriptApplied()
+  })
+
+  it('aborts infinite override scripts at the vm timeout and logs the failure', async () => {
+    addJsOverride('infinite', ['function main(config) {', '  while (true) {}', '}'])
+
+    const config = await generatedConfig()
+
+    expect(config['mixed-port']).toBeUndefined()
+    const log = readFileSync(h.logFile, 'utf-8')
+    expect(log).toContain('[exception]')
+    expect(log).toContain('timed out')
+    expect(log).not.toContain('脚本执行成功')
+  }, 10000)
 })

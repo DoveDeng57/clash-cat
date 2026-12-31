@@ -5,30 +5,14 @@ afterEach(() => {
   vi.resetModules()
 })
 
-it('loads the MCP transport and serves initialization without native Web APIs', async () => {
-  for (const name of [
-    'fetch',
-    'Headers',
-    'Request',
-    'Response',
-    'FormData',
-    'File',
-    'Blob',
-    'ReadableStream',
-    'TransformStream',
-    'WritableStream',
-    'crypto'
-  ]) {
-    vi.stubGlobal(name, undefined)
-  }
+it('serves MCP initialization with native runtime Web APIs', async () => {
+  const nativeHeaders = globalThis.Headers
+  const nativeFetch = globalThis.fetch
   await import('./web-apis')
-  const { StreamableHTTPServerTransport } =
-    await import('@modelcontextprotocol/sdk/server/streamableHttp.js')
-  expect(StreamableHTTPServerTransport).toBeTypeOf('function')
   const { WebStandardStreamableHTTPServerTransport } =
     await import('@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js')
   const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
-  const server = new McpServer({ name: 'legacy-test', version: '1.0.0' })
+  const server = new McpServer({ name: 'native-test', version: '1.0.0' })
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true
@@ -57,17 +41,11 @@ it('loads the MCP transport and serves initialization without native Web APIs', 
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
       id: 1,
-      result: { serverInfo: { name: 'legacy-test' } }
+      result: { serverInfo: { name: 'native-test' } }
     })
   } finally {
     await server.close()
   }
-})
-
-it('preserves existing runtime Web APIs', async () => {
-  const nativeHeaders = globalThis.Headers
-  const nativeFetch = globalThis.fetch
-  await import('./web-apis')
   expect(globalThis.Headers).toBe(nativeHeaders)
   expect(globalThis.fetch).toBe(nativeFetch)
 })

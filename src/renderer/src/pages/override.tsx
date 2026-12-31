@@ -9,7 +9,7 @@ import {
 } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import { toast } from '@renderer/components/base/toast'
-import { getFilePath, readTextFile } from '@renderer/utils/ipc'
+import { selectTextFileForImport } from '@renderer/utils/ipc'
 import { useEffect, useRef, useState } from 'react'
 import { MdContentPaste } from 'react-icons/md'
 import {
@@ -27,6 +27,7 @@ import { FaPlus } from 'react-icons/fa6'
 import { HiOutlineDocumentText } from 'react-icons/hi'
 import { RiArchiveLine } from 'react-icons/ri'
 import { useTranslation } from 'react-i18next'
+import { parseOverrideUrl } from '@renderer/utils/override-url'
 
 const Override: React.FC = () => {
   const { t } = useTranslation()
@@ -47,12 +48,12 @@ const Override: React.FC = () => {
   const handleImport = async (): Promise<void> => {
     setImporting(true)
     try {
-      const urlObj = new URL(url)
+      const urlObj = parseOverrideUrl(url)
       const name = urlObj.pathname.split('/').pop()
       await addOverrideItem({
         name: name ? decodeURIComponent(name) : undefined,
         type: 'remote',
-        url,
+        url: urlObj.toString(),
         ext: urlObj.pathname.endsWith('.js') ? 'js' : 'yaml'
       })
     } catch (e) {
@@ -112,9 +113,7 @@ const Override: React.FC = () => {
           // 拖入选中文字或链接时 files 长度为 0（FileList 本身仍是真值），file 可能为 undefined
           const name = file?.name.toLowerCase() ?? ''
           if (name.endsWith('.js') || name.endsWith('.yaml')) {
-            // Electron 32 起已移除 File 上的非标准 path 属性，只能通过 webUtils 拿真实路径
-            const path = window.api.webUtils.getPathForFile(file)
-            const content = await readTextFile(path)
+            const content = await file.text()
             await addOverrideItemRef.current({
               name: file.name,
               type: 'local',
@@ -223,15 +222,13 @@ const Override: React.FC = () => {
               onAction={async (key) => {
                 if (key === 'open') {
                   try {
-                    const files = await getFilePath(['js', 'yaml'])
-                    if (files?.length) {
-                      const content = await readTextFile(files[0])
-                      const fileName = files[0].split('/').pop()?.split('\\').pop()
+                    const selected = await selectTextFileForImport(['js', 'yaml'])
+                    if (selected) {
                       await addOverrideItem({
-                        name: fileName,
+                        name: selected.name,
                         type: 'local',
-                        file: content,
-                        ext: fileName?.endsWith('.js') ? 'js' : 'yaml'
+                        file: selected.content,
+                        ext: selected.name.toLowerCase().endsWith('.js') ? 'js' : 'yaml'
                       })
                     }
                   } catch (e) {

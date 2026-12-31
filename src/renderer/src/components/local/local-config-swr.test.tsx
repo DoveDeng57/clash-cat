@@ -4,7 +4,7 @@ import { defaultLocalDraft, type LocalDraft } from '../../../../shared/local-con
 import Proxies from '../../pages/proxies'
 import LocalNodes from './local-nodes'
 
-const { hooks, swr, ipc, electron, activeProfile } = vi.hoisted(() => ({
+const { hooks, swr, ipc, electron, activeProfile, groupHooks } = vi.hoisted(() => ({
   hooks: {
     state: [] as unknown[],
     refs: [] as Array<{ current: unknown }>,
@@ -41,6 +41,11 @@ const { hooks, swr, ipc, electron, activeProfile } = vi.hoisted(() => ({
   activeProfile: {
     currentProfileItem: { id: 'local', type: 'local', name: 'Local' } as IProfileItem,
     isLocalActive: true
+  },
+  groupHooks: {
+    mutate: vi.fn(),
+    setRefreshPaused: vi.fn(),
+    groups: [] as IMihomoMixedGroup[]
   }
 }))
 
@@ -137,6 +142,10 @@ vi.mock('@dnd-kit/sortable', () => ({
 vi.mock('react-virtuoso', () => ({ GroupedVirtuoso: 'GroupedVirtuoso' }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('@renderer/utils/ipc', () => ipc)
+vi.mock('@renderer/utils/image-cache', () => ({
+  getCachedImageDataURL: vi.fn(),
+  ensureImageDataURL: vi.fn()
+}))
 vi.mock('@renderer/utils/includes', () => import('../../utils/includes'))
 vi.mock('@renderer/components/base/toast', () => ({ toast: { error: vi.fn() } }))
 vi.mock('@renderer/components/base/base-page', () => ({ default: 'BasePage' }))
@@ -162,7 +171,13 @@ vi.mock('@renderer/hooks/use-controled-mihomo-config', () => ({
   useControledMihomoConfig: () => ({ controledMihomoConfig: { mode: 'rule' } })
 }))
 vi.mock('@renderer/hooks/use-groups', () => ({
-  useGroups: () => ({ groups: [], mutate: vi.fn(), showHidden: false, setShowHidden: vi.fn() })
+  useGroups: () => ({
+    groups: groupHooks.groups,
+    mutate: groupHooks.mutate,
+    showHidden: false,
+    setShowHidden: vi.fn(),
+    setRefreshPaused: groupHooks.setRefreshPaused
+  })
 }))
 
 function elements(node: ReactNode): Array<ReactElement<Record<string, unknown>>> {
@@ -237,6 +252,7 @@ beforeEach(() => {
   swr.cache.clear()
   swr.pending = []
   electron.listeners = []
+  groupHooks.groups = []
   electron.on.mockImplementation((channel: string, listener: () => void) => {
     electron.listeners.push({ channel, listener })
     return electron.off
@@ -352,6 +368,47 @@ describe('local profile editing events', () => {
     commitEffects()
     expect(editModeSwitch(tree).props.isSelected).toBe(false)
     expect(electron.off).toHaveBeenCalledTimes(1)
+  })
+
+  it('pauses group refresh while editing a group and revalidates after closing', async () => {
+    let tree = renderEditingProxies()
+    await flushSwr()
+    tree = render(() => Proxies({}))
+    commitEffects()
+
+    const editButton = elements(tree).find(
+      (element) => element.type === 'Button' && element.props['aria-label'] === '编辑 PROXY'
+    )
+    expect(editButton).toBeDefined()
+    ;(editButton?.props.onPress as () => void)()
+
+    tree = render(() => Proxies({}))
+    commitEffects()
+    expect(groupHooks.setRefreshPaused).toHaveBeenCalledWith(true)
+    expect(groupHooks.mutate).not.toHaveBeenCalled()
+
+    const modal = elements(tree).find((element) => element.type === 'GroupEditorModal')
+    expect(modal).toBeDefined()
+
+    // Background group data changes must not reset the in-progress editor state.
+    groupHooks.groups = [
+      { name: 'PROXY', type: 'Selector', all: [], now: 'DIRECT' } as unknown as IMihomoMixedGroup
+    ]
+    const updatedTree = render(() => Proxies({}))
+    commitEffects()
+    expect(
+      elements(updatedTree).some(
+        (element) => element.type === 'GroupEditorModal' && element.props.name === 'PROXY'
+      )
+    ).toBe(true)
+    expect(groupHooks.setRefreshPaused).toHaveBeenLastCalledWith(true)
+
+    ;(modal?.props.onClose as () => void)()
+
+    tree = render(() => Proxies({}))
+    commitEffects()
+    expect(groupHooks.setRefreshPaused).toHaveBeenLastCalledWith(false)
+    expect(groupHooks.mutate).toHaveBeenCalledTimes(1)
   })
 
   it('resets Proxies edit state when the active local profile changes', async () => {

@@ -29,11 +29,42 @@ vi.mock('react', () => ({
 afterEach(() => {
   lifecycle.cleanup?.()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.clearAllMocks()
   lifecycle.cursor = 0
   lifecycle.platform = 'linux'
   lifecycle.refs = []
 })
+const createFakeDocument = (): {
+  doc: {
+    readonly hidden: boolean
+    addEventListener: ReturnType<typeof vi.fn>
+    removeEventListener: ReturnType<typeof vi.fn>
+  }
+  setHidden: (hidden: boolean) => void
+  listenerCount: () => number
+} => {
+  let hidden = false
+  const listeners = new Set<() => void>()
+  return {
+    doc: {
+      get hidden() {
+        return hidden
+      },
+      addEventListener: vi.fn((type: string, listener: () => void) => {
+        if (type === 'visibilitychange') listeners.add(listener)
+      }),
+      removeEventListener: vi.fn((type: string, listener: () => void) => {
+        if (type === 'visibilitychange') listeners.delete(listener)
+      })
+    },
+    setHidden: (next) => {
+      hidden = next
+      listeners.forEach((listener) => listener())
+    },
+    listenerCount: () => listeners.size
+  }
+}
 const connection = {
   id: 'one',
   metadata: { processPath: '/opt/browser' }
@@ -53,7 +84,7 @@ it('reuses successful results without publishing unchanged state and freezes clo
   expect(lookup).toHaveBeenCalledTimes(1)
   expect(publish).toHaveBeenCalledTimes(1)
   closed.splice(0)
-  await vi.advanceTimersByTimeAsync(2000)
+  await vi.advanceTimersByTimeAsync(5000)
   expect(publish).toHaveBeenLastCalledWith({})
 })
 
@@ -66,11 +97,14 @@ it('backs off missing apps, detects path changes and stops after cleanup', async
   expect(lookup).toHaveBeenCalledTimes(3)
   expect(publish).toHaveBeenCalledTimes(1)
   active[0].metadata.processPath = '/opt/other'
-  await vi.advanceTimersByTimeAsync(2000)
+  await vi.advanceTimersByTimeAsync(5000)
   expect(lookup).toHaveBeenCalledTimes(4)
+  active[0].metadata.host = 'changed.example'
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(lookup).toHaveBeenCalledTimes(5)
   lifecycle.cleanup?.()
   await vi.advanceTimersByTimeAsync(600_000)
-  expect(lookup).toHaveBeenCalledTimes(4)
+  expect(lookup).toHaveBeenCalledTimes(5)
 })
 
 it('ignores cancelled results when an effect restarts with the same cache', async () => {
@@ -115,6 +149,32 @@ it('skips Linux connections that close while earlier batches are pending', async
   finish.forEach((resolve) => resolve({ name: 'Browser', icon: 'icon' }))
   await vi.advanceTimersByTimeAsync(0)
   expect(lookup).toHaveBeenCalledTimes(8)
+})
+
+it('pauses polling while the document is hidden and resumes when visible', async () => {
+  vi.useFakeTimers()
+  lookup.mockResolvedValue({ name: '', icon: '' })
+  const fake = createFakeDocument()
+  vi.stubGlobal('document', fake.doc)
+  useConnectionApps([connection], [], true)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(lookup).toHaveBeenCalledTimes(1)
+  expect(fake.listenerCount()).toBe(1)
+
+  fake.setHidden(true)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(lookup).toHaveBeenCalledTimes(1)
+
+  fake.setHidden(false)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(lookup).toHaveBeenCalledTimes(2)
+
+  lifecycle.cleanup?.()
+  expect(fake.doc.removeEventListener).toHaveBeenCalledWith(
+    'visibilitychange',
+    expect.any(Function)
+  )
+  expect(fake.listenerCount()).toBe(0)
 })
 
 it('does not query any platform while the feature is disabled', async () => {

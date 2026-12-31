@@ -1,9 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-const { expose, invoke } = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn() }))
+const { expose, invoke, on, removeListener } = vi.hoisted(() => ({
+  expose: vi.fn(),
+  invoke: vi.fn(),
+  on: vi.fn(),
+  removeListener: vi.fn()
+}))
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: expose },
-  ipcRenderer: { invoke },
+  ipcRenderer: { invoke, on, removeListener },
   webUtils: {}
 }))
 const isolated = Object.getOwnPropertyDescriptor(process, 'contextIsolated')
@@ -24,4 +29,10 @@ it('allows the Linux application lookup through the renderer and preload bridge'
   const metadata = { processPath: '/opt/browser' } as IMihomoConnectionDetail['metadata']
   await expect(getAppInfo(metadata)).resolves.toEqual(info)
   expect(invoke).toHaveBeenCalledWith('getAppInfo', metadata)
+
+  const listener = vi.fn()
+  const unsubscribe = api.ipcRenderer.on('coreRestartFailed', listener)
+  expect(on).toHaveBeenCalledWith('coreRestartFailed', listener)
+  unsubscribe()
+  expect(removeListener).toHaveBeenCalledWith('coreRestartFailed', listener)
 })

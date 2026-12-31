@@ -20,8 +20,22 @@ const logLevelOrder: Record<LogLevel, number> = {
   debug: 4
 }
 
+interface CachedLogEntry extends IMihomoLogInfo {
+  receivedAt?: number
+}
+
+const logTimeFormatter = new Intl.DateTimeFormat()
+
+const formatPendingLogs = (logs: CachedLogEntry[]): void => {
+  for (const log of logs) {
+    if (log.time === '') {
+      log.time = logTimeFormatter.format(log.receivedAt ?? Date.now())
+    }
+  }
+}
+
 const cachedLogs: {
-  log: IMihomoLogInfo[]
+  log: CachedLogEntry[]
   trigger: ((i: IMihomoLogInfo[]) => void) | null
   clean: () => void
 } = {
@@ -37,8 +51,12 @@ const cachedLogs: {
 
 const onLog = (_e: unknown, ...args: unknown[]): void => {
   const log = args[0] as IMihomoLogInfo
-  log.time = new Date().toLocaleString()
-  cachedLogs.log.push(log)
+  cachedLogs.log.push({
+    type: log.type,
+    payload: log.payload,
+    time: '',
+    receivedAt: Date.now()
+  })
   if (cachedLogs.log.length > MAX_CACHED_LOGS) {
     cachedLogs.log.splice(0, cachedLogs.log.length - MAX_CACHED_LOGS)
   }
@@ -58,7 +76,10 @@ if (import.meta.hot) {
 
 const Logs: React.FC = () => {
   const { t } = useTranslation()
-  const [logs, setLogs] = useState<IMihomoLogInfo[]>(cachedLogs.log)
+  const [logs, setLogs] = useState<IMihomoLogInfo[]>(() => {
+    formatPendingLogs(cachedLogs.log)
+    return [...cachedLogs.log]
+  })
   const [filter, setFilter] = useState(() => {
     return localStorage.getItem(LOGS_FILTER_KEY) || ''
   })
@@ -97,6 +118,7 @@ const Logs: React.FC = () => {
       if (renderTimer !== null) return
       renderTimer = setTimeout(() => {
         renderTimer = null
+        formatPendingLogs(cachedLogs.log)
         setLogs([...cachedLogs.log])
       }, LOG_RENDER_INTERVAL_MS)
     }

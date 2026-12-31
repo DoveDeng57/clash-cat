@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, renameSync } from 'fs'
 import path from 'path'
 import { is } from '@electron-toolkit/utils'
 import { app } from 'electron'
+import { assertOverrideExt, assertResourceId } from './pathGuard'
 
 export const homeDir = app.getPath('home')
 
@@ -169,6 +170,7 @@ export function profilesDir(): string {
 }
 
 export function profilePath(id: string): string {
+  assertResourceId(id, 'profile ID')
   return path.join(profilesDir(), `${id}.yaml`)
 }
 
@@ -193,6 +195,8 @@ export function overrideConfigPath(): string {
 }
 
 export function overridePath(id: string, ext: 'js' | 'yaml' | 'log'): string {
+  assertResourceId(id, 'override ID')
+  assertOverrideExt(ext, 'read')
   return path.join(overrideDir(), `${id}.${ext}`)
 }
 

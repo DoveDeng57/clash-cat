@@ -199,12 +199,11 @@ const Tun: React.FC = () => {
       tunPatch['route-exclude-address'] = normalizedRouteExcludeAddress
     }
     try {
-      await patchControledMihomoConfig({ ...patch, tun: tunPatch })
+      if (!(await patchControledMihomoConfig({ ...patch, tun: tunPatch }))) return
       await restartCore()
+      setChanged(false)
     } catch (e) {
       showErrorSync(e, t('common.error.updateCoreConfigFailed'))
-    } finally {
-      setChanged(false)
     }
   }
 

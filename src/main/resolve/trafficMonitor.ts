@@ -6,6 +6,7 @@ import { readFile, rm, writeFile } from 'fs/promises'
 import { dataDir, resourcesFilesDir } from '../utils/dirs'
 import { getAppConfig } from '../config'
 import { isPidAlive, verifyProcessOwner } from '../core/process'
+import { trafficLogger } from '../utils/logger'
 
 const execFilePromise = promisify(execFile)
 
@@ -63,16 +64,49 @@ async function restartMonitor(detached: boolean): Promise<void> {
   await stopChildMonitor()
   const { showTraffic = false } = await getAppConfig()
   if (!showTraffic) return
-  child = spawn(path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe'), [], {
-    cwd: path.join(resourcesFilesDir(), 'TrafficMonitor'),
-    detached: detached,
-    stdio: detached ? 'ignore' : undefined
-  })
-  if (detached) {
-    if (child && child.pid) {
-      await writeFile(path.join(dataDir(), 'monitor.pid'), child.pid.toString())
+
+  const pidFile = path.join(dataDir(), 'monitor.pid')
+  const clearPidFile = async (): Promise<void> => {
+    try {
+      await rm(pidFile)
+    } catch {
+      // pid file may not exist
     }
-    child.unref()
+  }
+
+  let proc: ChildProcess
+  try {
+    proc = spawn(path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe'), [], {
+      cwd: path.join(resourcesFilesDir(), 'TrafficMonitor'),
+      detached: detached,
+      stdio: detached ? 'ignore' : undefined
+    })
+  } catch (error: unknown) {
+    trafficLogger.error('Failed to spawn TrafficMonitor', error)
+    await clearPidFile()
+    return
+  }
+  child = proc
+
+  proc.on('error', (error: Error) => {
+    trafficLogger.error('TrafficMonitor process error', error)
+    if (child === proc) child = undefined
+    void clearPidFile()
+  })
+
+  proc.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    if (child === proc) {
+      child = undefined
+      if (detached) void clearPidFile()
+    }
+    trafficLogger.info(`TrafficMonitor exited (code=${code}, signal=${signal ?? 'none'})`)
+  })
+
+  if (detached) {
+    if (proc.pid) {
+      await writeFile(pidFile, proc.pid.toString())
+    }
+    proc.unref()
   }
 }
 

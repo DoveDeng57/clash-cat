@@ -47,6 +47,7 @@ vi.mock('../utils/age', () => ({
   decryptAgeContent: (content: string) => Promise.resolve(content)
 }))
 vi.mock('../utils/dirs', () => ({
+  dataDir: () => testDir,
   mihomoCorePath: () => path.join(testDir, 'mihomo'),
   mihomoProfileWorkDir: (id: string) => path.join(testDir, 'work', id),
   mihomoWorkDir: () => path.join(testDir, 'work'),

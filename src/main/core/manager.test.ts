@@ -354,7 +354,11 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => vi.useRealTimers())
+afterEach(async () => {
+  vi.useRealTimers()
+  const { stopCoreForExit } = await import('./manager')
+  await stopCoreForExit()
+})
 
 describe('completeCoreStartup', () => {
   it('refreshes the proxy groups without waiting for the Gist upload', async () => {
@@ -716,7 +720,7 @@ describe('restartCore', () => {
     await ready
 
     coreProcs[0].emit('close', 1, null)
-    await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(2), { timeout: 3000 })
     expect(h.generateProfile).toHaveBeenCalledTimes(2)
 
     h.generateProfile.mockResolvedValue({ profileId: 'C', dnsGuard: undefined })
@@ -727,6 +731,163 @@ describe('restartCore', () => {
 
     emitApiReady(coreProcs[2])
     await expect(queued).resolves.toBeUndefined()
+  })
+})
+
+describe('automatic restart backoff', () => {
+  async function startReadyCore(): Promise<void> {
+    const { startCore } = await import('./manager')
+    const ready = startCore()
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(1)
+    emitApiReady(coreProcs[0])
+    await ready
+  }
+
+  it('backs off 1s/2s/4s, caps delay, and resets after 60s stable', async () => {
+    vi.useFakeTimers()
+    await startReadyCore()
+
+    coreProcs[0].emit('close', 1, null)
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(coreProcs).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(2)
+    emitApiReady(coreProcs[1])
+    await settleMicrotasks()
+
+    coreProcs[1].emit('close', 1, null)
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(coreProcs).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(3)
+    emitApiReady(coreProcs[2])
+    await settleMicrotasks()
+
+    coreProcs[2].emit('close', 1, null)
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(coreProcs).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(1)
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(4)
+    emitApiReady(coreProcs[3])
+    await settleMicrotasks()
+
+    await vi.advanceTimersByTimeAsync(60000)
+    coreProcs[3].emit('close', 1, null)
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(coreProcs).toHaveLength(4)
+    await vi.advanceTimersByTimeAsync(1)
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(5)
+  })
+
+  it('caps the restart delay at 60s', async () => {
+    vi.useFakeTimers()
+    h.generateProfile.mockRejectedValue(new Error('broken profile'))
+    const { startCore } = await import('./manager')
+    h.generateProfile.mockResolvedValueOnce({ profileId: 'A', dnsGuard: undefined })
+    const ready = startCore()
+    await settleMicrotasks()
+    emitApiReady(coreProcs[0])
+    await ready
+    h.generateProfile.mockRejectedValue(new Error('broken profile'))
+
+    coreProcs[0].emit('close', 1, null)
+    await settleMicrotasks()
+    // 1s, 2s, 4s, 8s, 16s, 32s delays before the 7th attempt (60s cap)
+    const delays = [1000, 2000, 4000, 8000, 16000, 32000]
+    for (const delayMs of delays) {
+      await vi.advanceTimersByTimeAsync(delayMs)
+      await settleMicrotasks()
+    }
+    const warningsAfterSix = h.warn.mock.calls.filter(([message]) =>
+      String(message).includes('automatic restart attempt')
+    ).length
+    expect(warningsAfterSix).toBe(7)
+    await vi.advanceTimersByTimeAsync(59999)
+    const beforeCap = h.warn.mock.calls.filter(([message]) =>
+      String(message).includes('automatic restart attempt')
+    ).length
+    expect(beforeCap).toBe(7)
+    await vi.advanceTimersByTimeAsync(1)
+    await settleMicrotasks()
+    const afterCap = h.warn.mock.calls.filter(([message]) =>
+      String(message).includes('automatic restart attempt')
+    ).length
+    expect(afterCap).toBe(8)
+  })
+
+  it('stops after 8 failed attempts and notifies the main window', async () => {
+    vi.useFakeTimers()
+    await startReadyCore()
+    h.generateProfile.mockRejectedValue(new Error('broken profile'))
+
+    coreProcs[0].emit('close', 1, null)
+    await settleMicrotasks()
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(60000)
+      await settleMicrotasks()
+    }
+
+    expect(coreProcs).toHaveLength(1)
+    expect(h.showErrorBoxAsync).toHaveBeenCalledWith(
+      'mihomo.error.coreStartFailed',
+      expect.stringContaining('stopped after 8 failed attempts')
+    )
+    expect(h.events).toContain('coreRestartFailed')
+    expect(
+      h.warn.mock.calls.filter(([message]) =>
+        /Automatic core restart attempt \d+\/8 failed/.test(String(message))
+      )
+    ).toHaveLength(8)
+  })
+
+  it('manual restartCore resets backoff and starts immediately', async () => {
+    vi.useFakeTimers()
+    await startReadyCore()
+
+    coreProcs[0].emit('close', 1, null)
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(500)
+
+    const { restartCore } = await import('./manager')
+    const manual = restartCore()
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(2)
+    emitApiReady(coreProcs[1])
+    await manual
+
+    coreProcs[1].emit('close', 1, null)
+    await settleMicrotasks()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(coreProcs).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(3)
+  })
+
+  it('does not let keepCoreAlive start the core while automatic restart is waiting', async () => {
+    vi.useFakeTimers()
+    await startReadyCore()
+    const spawnCountBeforeCrash = h.spawn.mock.calls.length
+
+    coreProcs[0].emit('close', 1, null)
+    await settleMicrotasks()
+    const { keepCoreAlive } = await import('./manager')
+    await expect(keepCoreAlive()).resolves.toBe(false)
+    expect(coreProcs).toHaveLength(1)
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeCrash)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await settleMicrotasks()
+    expect(coreProcs).toHaveLength(2)
   })
 })
 

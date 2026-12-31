@@ -19,6 +19,7 @@ import { checkProfileConfig, restartCore, type CheckProfileOptions } from '../co
 import { generateProfile, globalOverrideIdsNow } from '../core/factory'
 import { addProfileUpdater, removeProfileUpdater } from '../core/profileUpdater'
 import {
+  dataDir,
   mihomoCorePath,
   mihomoProfileWorkDir,
   mihomoWorkDir,
@@ -28,6 +29,14 @@ import {
 import { createLogger } from '../utils/logger'
 import { atomicWriteFile } from '../utils/safeFile'
 import { isHttpUrl } from '../utils/url'
+import {
+  assertFileSize,
+  assertPathInside,
+  assertResourceId,
+  assertStringContent,
+  MAX_READ_BYTES,
+  MAX_WRITE_BYTES
+} from '../utils/pathGuard'
 import { isLocalProfile, type LocalSubscriptionOptions } from '../../shared/local-config'
 import { findProfileSource } from '../../shared/profile-source'
 import { normalizeLocalProviderOptions } from '../local/providers'
@@ -926,17 +935,22 @@ export async function validateProfileCandidate(
 }
 
 export async function getProfileStr(id: string | undefined): Promise<string> {
-  if (existsSync(profilePath(id || 'default'))) {
-    return await readFile(profilePath(id || 'default'), 'utf-8')
+  const resolvedId = id || 'default'
+  assertResourceId(resolvedId, 'profile ID')
+  const filePath = await assertPathInside(dataDir(), profilePath(resolvedId), 'Profile path')
+  if (existsSync(filePath)) {
+    return await readFile(filePath, 'utf-8')
   } else {
     return stringify(defaultProfile)
   }
 }
 
 export async function setProfileStr(id: string, content: string): Promise<void> {
+  assertResourceId(id, 'profile ID')
+  const filePath = await assertPathInside(dataDir(), profilePath(id), 'Profile path')
   const save = async (): Promise<void> => {
     const { current } = await getProfileConfig(true)
-    await atomicWriteFile(profilePath(id), content, { encoding: 'utf8' })
+    await atomicWriteFile(filePath, content, { encoding: 'utf8' })
     if (current === id) await reloadCurrentProfile()
   }
   if (!isLocalProfile(await getProfileItem(id))) return save()
@@ -1035,30 +1049,27 @@ function parseSubinfo(str: string): ISubscriptionUserInfo {
 }
 
 export async function getFileStr(path: string): Promise<string> {
+  if (typeof path !== 'string' || path.trim() === '') throw new Error('Invalid file path')
   const { diffWorkDir = false } = await getAppConfig()
   const { current } = await getProfileConfig()
-  if (isAbsolute(path)) {
-    return await readFile(path, 'utf-8')
-  } else {
-    return await readFile(
-      join(diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(), path),
-      'utf-8'
-    )
-  }
+  const filePath = isAbsolute(path)
+    ? path
+    : join(diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(), path)
+  await assertPathInside(dataDir(), filePath, 'File path')
+  await assertFileSize(filePath, MAX_READ_BYTES, { allowMissing: true, label: 'File' })
+  return await readFile(filePath, 'utf-8')
 }
 
 export async function setFileStr(path: string, content: string): Promise<void> {
+  if (typeof path !== 'string' || path.trim() === '') throw new Error('Invalid file path')
+  assertStringContent(content, MAX_WRITE_BYTES, 'File content')
   const { diffWorkDir = false } = await getAppConfig()
   const { current } = await getProfileConfig()
-  if (isAbsolute(path)) {
-    await atomicWriteFile(path, content, { encoding: 'utf8' })
-  } else {
-    await atomicWriteFile(
-      join(diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(), path),
-      content,
-      { encoding: 'utf8' }
-    )
-  }
+  const filePath = isAbsolute(path)
+    ? path
+    : join(diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(), path)
+  await assertPathInside(dataDir(), filePath, 'File path')
+  await atomicWriteFile(filePath, content, { encoding: 'utf8' })
 }
 
 const MRS_RULESET_BEHAVIORS = ['domain', 'ipcidr', 'classical'] as const

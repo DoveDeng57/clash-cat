@@ -7,12 +7,14 @@ interface GroupsContextType {
   mutate: KeyedMutator<IMihomoMixedGroup[]>
   showHidden: boolean
   setShowHidden: React.Dispatch<React.SetStateAction<boolean>>
+  setRefreshPaused: (paused: boolean) => void
 }
 
 const GroupsContext = createContext<GroupsContextType | undefined>(undefined)
 
 export const GroupsProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [showHidden, setShowHidden] = React.useState(false)
+  const [refreshPaused, setRefreshPaused] = React.useState(false)
   const retryTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearRetryTimer = React.useCallback((): void => {
     if (retryTimerRef.current !== null) {
@@ -25,7 +27,7 @@ export const GroupsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     ['mihomoGroups', showHidden],
     () => mihomoGroups(showHidden),
     {
-      refreshInterval: 30000,
+      refreshInterval: refreshPaused ? 0 : 30000,
       refreshWhenOffline: true,
       dedupingInterval: 1000,
       keepPreviousData: true,
@@ -60,7 +62,7 @@ export const GroupsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [clearRetryTimer, mutate])
 
   return (
-    <GroupsContext.Provider value={{ groups, mutate, showHidden, setShowHidden }}>
+    <GroupsContext.Provider value={{ groups, mutate, showHidden, setShowHidden, setRefreshPaused }}>
       {children}
     </GroupsContext.Provider>
   )

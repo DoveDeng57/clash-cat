@@ -13,9 +13,8 @@ const h = vi.hoisted(() => ({
   },
   toast: { error: vi.fn(), warning: vi.fn() },
   ipc: {
-    getFilePath: vi.fn(),
     getLocalConfig: vi.fn(),
-    readTextFile: vi.fn(),
+    selectTextFileForImport: vi.fn(),
     updatePluginProfile: vi.fn()
   },
   pluginFile: {
@@ -29,6 +28,7 @@ const h = vi.hoisted(() => ({
     changeCurrentProfile: vi.fn(),
     mutateProfileConfig: vi.fn()
   },
+  profileState: { current: '', items: [] as IProfileItem[] },
   pluginConfig: { mutatePluginConfig: vi.fn() }
 }))
 
@@ -85,7 +85,7 @@ vi.mock('swr', () => ({
 }))
 vi.mock('@renderer/hooks/use-profile-config', () => ({
   useProfileConfig: () => ({
-    profileConfig: { current: '', items: [] },
+    profileConfig: h.profileState,
     setProfileConfig: h.profileConfig.setProfileConfig,
     addProfileItem: h.profileConfig.addProfileItem,
     removeProfileItem: h.profileConfig.removeProfileItem,
@@ -227,11 +227,11 @@ beforeEach(() => {
   h.hooks.refs = []
   h.hooks.effects = []
   h.hooks.mounted = false
+  h.profileState = { current: '', items: [] }
   h.profileConfig.addProfileItem.mockReset().mockResolvedValue(true)
   h.profileConfig.setProfileConfig.mockReset().mockResolvedValue(true)
   h.profileConfig.removeProfileItem.mockReset().mockResolvedValue(true)
-  h.ipc.readTextFile.mockReset().mockResolvedValue('proxies: []\n')
-  h.ipc.getFilePath.mockReset().mockResolvedValue([])
+  h.ipc.selectTextFileForImport.mockReset().mockResolvedValue(null)
   h.pluginFile.takePendingPluginFile.mockReset().mockReturnValue(undefined)
   h.pluginFile.subscribePluginFile.mockReset().mockReturnValue(() => {})
   dropHandler = undefined
@@ -242,12 +242,7 @@ beforeEach(() => {
     removeEventListener: vi.fn()
   }
   vi.stubGlobal('window', {
-    electron: { ipcRenderer: { on: vi.fn(() => () => {}), send: vi.fn() } },
-    api: {
-      webUtils: {
-        getPathForFile: vi.fn((file: File) => `/tmp/${file.name}`)
-      }
-    }
+    electron: { ipcRenderer: { on: vi.fn(() => () => {}), send: vi.fn() } }
   })
 })
 
@@ -352,6 +347,43 @@ describe('profiles URL import', () => {
   })
 })
 
+describe('profiles update all', () => {
+  it('resets the updating state and reports the error when an update fails', async () => {
+    h.profileState = {
+      current: 'current',
+      items: [
+        { id: 'current', type: 'remote', name: 'current', url: 'https://current.example' },
+        { id: 'other', type: 'remote', name: 'other', url: 'https://other.example' }
+      ]
+    }
+    h.profileConfig.addProfileItem.mockRejectedValue(new Error('update failed'))
+
+    const tree = renderProfiles()
+    const updateButton = requireElement<{
+      onPress: () => Promise<void>
+      children: ReactElement<{ className?: string }>
+    }>(tree, 'Button', (element) => element.props.title === 'profiles.updateAll')
+    const pending = updateButton.props.onPress()
+
+    const updatingButton = requireElement<{ children: ReactElement<{ className?: string }> }>(
+      renderProfiles(),
+      'Button',
+      (element) => element.props.title === 'profiles.updateAll'
+    )
+    expect(updatingButton.props.children.props.className).toContain('animate-spin')
+
+    await pending
+
+    expect(h.toast.error).toHaveBeenCalledWith('Error: update failed')
+    const settledButton = requireElement<{ children: ReactElement<{ className?: string }> }>(
+      renderProfiles(),
+      'Button',
+      (element) => element.props.title === 'profiles.updateAll'
+    )
+    expect(settledButton.props.children.props.className).not.toContain('animate-spin')
+  })
+})
+
 describe('profiles file imports', () => {
   it.each(['local.yml', 'local.yaml'])(
     'imports dropped %s configs directly without opening EditInfoModal',
@@ -361,11 +393,11 @@ describe('profiles file imports', () => {
 
       await triggerDrop([file])
 
-      expect(h.ipc.readTextFile).toHaveBeenCalledWith(`/tmp/${fileName}`)
+      expect(h.ipc.selectTextFileForImport).not.toHaveBeenCalled()
       expect(h.profileConfig.addProfileItem).toHaveBeenCalledExactlyOnceWith({
         name: fileName,
         type: 'local',
-        file: 'proxies: []\n'
+        file: 'proxies: []'
       })
       expect(hasElement(renderProfiles(), 'EditInfoModal')).toBe(false)
     }
@@ -384,14 +416,15 @@ describe('profiles file imports', () => {
   })
 
   it('imports + -> open local configs directly without opening EditInfoModal', async () => {
-    h.ipc.getFilePath.mockResolvedValue(['/tmp/imported.yaml'])
-    h.ipc.readTextFile.mockResolvedValue('proxies: []\n')
+    h.ipc.selectTextFileForImport.mockResolvedValue({
+      name: 'imported.yaml',
+      content: 'proxies: []\n'
+    })
     const tree = renderProfiles()
 
     await dropdownMenu(tree, 'open').props.onAction('open')
 
-    expect(h.ipc.getFilePath).toHaveBeenCalledWith(['yml', 'yaml'])
-    expect(h.ipc.readTextFile).toHaveBeenCalledWith('/tmp/imported.yaml')
+    expect(h.ipc.selectTextFileForImport).toHaveBeenCalledWith(['yml', 'yaml'])
     expect(h.profileConfig.addProfileItem).toHaveBeenCalledExactlyOnceWith({
       name: 'imported.yaml',
       type: 'local',

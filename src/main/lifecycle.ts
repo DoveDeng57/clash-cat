@@ -1,4 +1,4 @@
-import { spawn, exec, execFileSync } from 'child_process'
+import { spawn, execFile, execFileSync } from 'child_process'
 import { promisify } from 'util'
 import { stat } from 'fs/promises'
 import { existsSync, readFileSync } from 'fs'
@@ -13,13 +13,22 @@ import { appConfigPath, exePath } from './utils/dirs'
 import { parse } from './utils/yaml'
 import { saveMainWindowState } from './window'
 
-export function customRelaunch(): void {
-  const script = `while kill -0 ${process.pid} 2>/dev/null; do
+export function quoteShArgument(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+export function buildRelaunchScript(pid: number, argv: string[]): string {
+  const command = argv.map(quoteShArgument).join(' ')
+  return `while kill -0 ${pid} 2>/dev/null; do
   sleep 0.1
 done
-${process.argv.join(' ')} & disown
+${command} & disown
 exit
 `
+}
+
+export function customRelaunch(): void {
+  const script = buildRelaunchScript(process.pid, process.argv)
   spawn('sh', ['-c', script], {
     detached: true,
     stdio: 'ignore'
@@ -37,11 +46,11 @@ export async function fixUserDataPermissions(): Promise<void> {
     const currentUid = process.getuid?.() || 0
 
     if (stats.uid === 0 && currentUid !== 0) {
-      const execPromise = promisify(exec)
+      const execFilePromise = promisify(execFile)
       const username = process.env.USER || process.env.LOGNAME
       if (username) {
-        await execPromise(`chown -R "${username}:staff" "${userDataPath}"`)
-        await execPromise(`chmod -R u+rwX "${userDataPath}"`)
+        await execFilePromise('chown', ['-R', `${username}:staff`, userDataPath])
+        await execFilePromise('chmod', ['-R', 'u+rwX', userDataPath])
       }
     }
   } catch {

@@ -171,6 +171,9 @@ interface IpcApi {
   ) => Promise<import('../../../shared/local-config').LocalPreview & { path?: string }>
   getFilePath: (ext: string[], title?: string, filterName?: string) => Promise<string[] | undefined>
   readTextFile: (filePath: string) => Promise<string>
+  selectTextFileForImport: (
+    extensions: string[]
+  ) => Promise<{ name: string; content: string } | null>
   readImageFileDataURL: (filePath: string) => Promise<string>
   openFile: (type: 'profile' | 'override', id: string, ext?: 'yaml' | 'js') => Promise<void>
   // Core
@@ -354,6 +357,7 @@ export const {
   exportLocalConfig,
   getFilePath,
   readTextFile,
+  selectTextFileForImport,
   readImageFileDataURL,
   openFile,
   // Core

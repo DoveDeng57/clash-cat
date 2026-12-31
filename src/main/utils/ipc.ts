@@ -1,6 +1,8 @@
 import path from 'path'
 import v8 from 'v8'
-import { readFile } from 'fs/promises'
+import { createWriteStream } from 'fs'
+import { mkdir, readFile } from 'fs/promises'
+import { pipeline } from 'stream/promises'
 import { app, ipcMain } from 'electron'
 import i18next from 'i18next'
 import type { McpAgent } from '../../shared/mcp-agents'
@@ -79,6 +81,7 @@ import {
   openUWPTool,
   readImageFileDataURL,
   readTextFile,
+  selectTextFileForImport,
   resetAppConfig,
   setNativeTheme,
   setupFirewall
@@ -150,41 +153,24 @@ import {
 } from '../local/service'
 import { submitUiPrompt } from './uiPrompt'
 import { getImageDataURL } from './image'
-import { get as httpGet } from './chromeRequest'
+import { getPublicUrl } from './publicHttp'
+import { codeOf, CPX_GUARD_REFUSED } from '../resolve/plugin/errors'
 import { getAppInfo } from './app-info'
-import { logDir, rulePath } from './dirs'
+import { dataDir, logDir, rulePath } from './dirs'
 import { installMihomoCore, getGitHubTags, clearVersionCache } from './github'
 import { atomicWriteFile } from './safeFile'
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AsyncFn = (...args: any[]) => Promise<any>
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type SyncFn = (...args: any[]) => any
-
-function wrapAsync<T extends AsyncFn>(
-  fn: T
-): (...args: Parameters<T>) => Promise<ReturnType<T> | { invokeError: unknown }> {
-  return async (...args) => {
-    try {
-      return await fn(...args)
-    } catch (e) {
-      if (e && typeof e === 'object' && 'message' in e) {
-        return { invokeError: e.message }
-      }
-      return { invokeError: typeof e === 'string' ? e : 'Unknown Error' }
-    }
-  }
-}
-
-function registerHandlers(handlers: Record<string, AsyncFn | SyncFn>, async = true): void {
-  for (const [channel, handler] of Object.entries(handlers)) {
-    if (async) {
-      ipcMain.handle(channel, (_e, ...args) => wrapAsync(handler as AsyncFn)(...args))
-    } else {
-      ipcMain.handle(channel, (_e, ...args) => (handler as SyncFn)(...args))
-    }
-  }
-}
+import { type AsyncFn, type IpcHandlerOptions, type SyncFn, registerHandlers } from './ipcCore'
+import {
+  assertImportTextPath,
+  assertFileSize,
+  assertPathInside,
+  assertStringContent,
+  assertThemeImportFiles,
+  MAX_READ_BYTES,
+  MAX_WRITE_BYTES
+} from './pathGuard'
+import { isAllowedLatencyUrl, parsePublicHttpUrl } from './url'
+import { assertDevToolsAllowed } from './devTools'
 
 async function fetchMihomoTags(
   forceRefresh = false
@@ -203,8 +189,10 @@ async function clearMihomoVersionCache(): Promise<void> {
 
 async function getRuleStr(id: string): Promise<string> {
   if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('Invalid profile ID')
+  const filePath = await assertPathInside(dataDir(), rulePath(id), 'Rules path')
+  await assertFileSize(filePath, MAX_READ_BYTES, { allowMissing: true, label: 'Rules file' })
   try {
-    return await readFile(rulePath(id), 'utf-8')
+    return await readFile(filePath, 'utf-8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
     throw error
@@ -213,7 +201,15 @@ async function getRuleStr(id: string): Promise<string> {
 
 async function setRuleStr(id: string, str: string): Promise<void> {
   if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('Invalid profile ID')
-  await atomicWriteFile(rulePath(id), str, { encoding: 'utf8' })
+  assertStringContent(str, MAX_WRITE_BYTES, 'Rules content')
+  const filePath = await assertPathInside(dataDir(), rulePath(id), 'Rules path')
+  await atomicWriteFile(filePath, str, { encoding: 'utf8' })
+}
+
+async function readTextFileGuarded(filePath: string): Promise<string> {
+  const content = await readTextFile(filePath)
+  assertStringContent(content, MAX_READ_BYTES, 'Import file')
+  return content
 }
 
 async function getSmartOverrideContent(): Promise<string | null> {
@@ -226,18 +222,41 @@ async function getSmartOverrideContent(): Promise<string | null> {
 }
 
 async function fetchIPInfo(url: string): Promise<unknown> {
-  const res = await httpGet<unknown>(url, { timeout: 10000, responseType: 'json' })
+  const parsed = parsePublicHttpUrl(url)
+  const res = await getPublicUrl<unknown>(parsed.toString(), {
+    timeout: 10000,
+    responseType: 'json'
+  })
   return res.data
 }
 
 async function measureLatency(url: string): Promise<number | null> {
+  const parsed = parsePublicHttpUrl(url)
+  const { networkLatencyTargets = [] } = await getAppConfig()
+  if (!isAllowedLatencyUrl(parsed.toString(), networkLatencyTargets)) {
+    throw new Error('Latency test URL is not configured')
+  }
   try {
     const t0 = Date.now()
-    await httpGet<unknown>(url, { timeout: 5000, responseType: 'text' })
+    await getPublicUrl<unknown>(parsed.toString(), { timeout: 5000, responseType: 'text' })
     return Date.now() - t0
-  } catch {
+  } catch (error: unknown) {
+    if (codeOf(error) === CPX_GUARD_REFUSED) throw error
     return null
   }
+}
+
+async function openDevTools(): Promise<void> {
+  assertDevToolsAllowed('DevTools')
+  mainWindow?.webContents.openDevTools()
+}
+
+async function createHeapSnapshot(): Promise<void> {
+  assertDevToolsAllowed('Heap snapshot')
+  const dir = logDir()
+  await mkdir(dir, { recursive: true })
+  const filePath = path.join(dir, `${Date.now()}.heapsnapshot`)
+  await pipeline(v8.getHeapSnapshot(), createWriteStream(filePath))
 }
 
 async function changeLanguage(lng: string): Promise<void> {
@@ -339,7 +358,8 @@ const asyncHandlers: Record<string, AsyncFn> = {
   saveLocalProvider,
   previewLocalConfig,
   exportLocalConfig,
-  readTextFile,
+  readTextFile: readTextFileGuarded,
+  selectTextFileForImport,
   // Core
   restartCore,
   getSmartModelStatus,
@@ -407,7 +427,43 @@ const asyncHandlers: Record<string, AsyncFn> = {
   getAppInfo,
   changeLanguage,
   setTitleBarOverlay,
-  registerShortcut
+  registerShortcut,
+  openDevTools,
+  createHeapSnapshot
+}
+
+const asyncHandlerOptions: Record<string, IpcHandlerOptions> = {
+  fetchIPInfo: {
+    validate: ([url]) => {
+      parsePublicHttpUrl(url)
+    }
+  },
+  measureLatency: {
+    validate: ([url]) => {
+      parsePublicHttpUrl(url)
+    }
+  },
+  readTextFile: {
+    validate: ([filePath]) => {
+      assertImportTextPath(filePath)
+    }
+  },
+  selectTextFileForImport: {
+    validate: ([extensions]) => {
+      if (
+        !Array.isArray(extensions) ||
+        extensions.length === 0 ||
+        extensions.some((ext) => typeof ext !== 'string' || !['js', 'yaml', 'yml'].includes(ext))
+      ) {
+        throw new Error('Unsupported file type')
+      }
+    }
+  },
+  importThemes: {
+    validate: ([files]) => {
+      assertThemeImportFiles(files)
+    }
+  }
 }
 
 const syncHandlers: Record<string, SyncFn> = {
@@ -425,8 +481,6 @@ const syncHandlers: Record<string, SyncFn> = {
   triggerMainWindow,
   setAlwaysOnTop: (alwaysOnTop: boolean) => mainWindow?.setAlwaysOnTop(alwaysOnTop),
   isAlwaysOnTop: () => mainWindow?.isAlwaysOnTop(),
-  openDevTools: () => mainWindow?.webContents.openDevTools(),
-  createHeapSnapshot: () => v8.writeHeapSnapshot(path.join(logDir(), `${Date.now()}.heapsnapshot`)),
   relaunchApp: () => {
     app.relaunch()
     app.quit()
@@ -435,6 +489,6 @@ const syncHandlers: Record<string, SyncFn> = {
 }
 
 export function registerIpcMainHandlers(): void {
-  registerHandlers(asyncHandlers, true)
-  registerHandlers(syncHandlers, false)
+  registerHandlers(ipcMain, asyncHandlers, true, asyncHandlerOptions)
+  registerHandlers(ipcMain, syncHandlers, false)
 }

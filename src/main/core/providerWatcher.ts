@@ -8,6 +8,7 @@ import { mainWindow } from '../window'
 import { getRuntimeConfig } from './factory'
 
 const DEBOUNCE_MS = 250
+const READY_TIMEOUT_MS = 10_000
 
 let generation = 0
 let watcher: FSWatcher | null = null
@@ -65,7 +66,7 @@ export function stopProxyProviderWatcher(): void {
   }
 }
 
-export async function startProxyProviderWatcher(): Promise<void> {
+export async function startProxyProviderWatcher(readyTimeoutMs = READY_TIMEOUT_MS): Promise<void> {
   stopProxyProviderWatcher()
   const currentGeneration = generation
 
@@ -113,7 +114,25 @@ export async function startProxyProviderWatcher(): Promise<void> {
   nextWatcher.on('change', onFileEvent)
 
   await new Promise<void>((resolve) => {
-    nextWatcher.once('ready', resolve)
-    nextWatcher.once('error', () => resolve())
+    let settled = false
+    let timer: NodeJS.Timeout | undefined
+    const finish = (timedOut: boolean): void => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      nextWatcher.off('ready', onReady)
+      nextWatcher.off('error', onError)
+      if (timedOut) {
+        if (watcher === nextWatcher) watcher = null
+        generation++
+        void nextWatcher.close()
+      }
+      resolve()
+    }
+    const onReady = (): void => finish(false)
+    const onError = (): void => finish(false)
+    timer = setTimeout(() => finish(true), readyTimeoutMs)
+    nextWatcher.once('ready', onReady)
+    nextWatcher.once('error', onError)
   })
 }

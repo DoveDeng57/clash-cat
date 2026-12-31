@@ -4,7 +4,7 @@ import { closeFloatingWindow, recreateFloatingWindow, showFloatingWindow } from 
 type MockWindow = {
   destroyed: boolean
   destroy: ReturnType<typeof vi.fn>
-  webContents: { on: ReturnType<typeof vi.fn> }
+  webContents: { on: ReturnType<typeof vi.fn>; once: ReturnType<typeof vi.fn> }
 }
 
 function renderProcessGoneHandler(win: MockWindow | undefined): (...args: unknown[]) => void {
@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('electron', () => {
   class BrowserWindow {
     destroyed = false
-    webContents = { on: vi.fn(), send: vi.fn() }
+    webContents = { on: vi.fn(), once: vi.fn(), send: vi.fn() }
     show = vi.fn()
     // 和 Electron 一样，destroy() 时同步触发 closed
     destroy = vi.fn(() => {
@@ -65,7 +65,8 @@ vi.mock('electron', () => {
     app: { getPath: () => '/nonexistent' },
     BrowserWindow,
     ipcMain: { on: vi.fn(), removeAllListeners: vi.fn() },
-    screen: { getDisplayMatching: vi.fn() }
+    screen: { getDisplayMatching: vi.fn() },
+    shell: { openExternal: vi.fn() }
   }
 })
 
@@ -168,6 +169,17 @@ describe('floating window tray restore', () => {
 
     expect(mocks.showTrayIcon).toHaveBeenCalledTimes(1)
     expect(mocks.patchAppConfig).toHaveBeenCalledWith({ disableTray: false })
+  })
+
+  it('installs navigation guards on the floating window', async () => {
+    await recreateFloatingWindow()
+    const current = mocks.windows.at(-1)
+
+    expect(current?.webContents.on).toHaveBeenCalledWith('will-navigate', expect.any(Function))
+    expect(current?.webContents.on).toHaveBeenCalledWith(
+      'will-frame-navigate',
+      expect.any(Function)
+    )
   })
 
   it('does not persist disabling the tray when falling back to compatibility mode', async () => {

@@ -102,6 +102,8 @@ const TrafficPage: React.FC = () => {
       refreshing = true
       try {
         await load(resetSelection, generation, () => cancelled || document.hidden)
+      } catch (e) {
+        console.error('Auto refresh traffic failed:', e)
       } finally {
         refreshing = false
       }

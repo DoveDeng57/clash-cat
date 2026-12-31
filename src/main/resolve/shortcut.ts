@@ -19,59 +19,66 @@ import {
 import i18next from '../../shared/i18n'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import { copyEnv, updateTrayIcon } from './tray'
+import { logger } from '../utils/logger'
 
-export async function registerShortcut(
-  oldShortcut: string,
-  newShortcut: string,
-  action: string
-): Promise<boolean> {
-  if (oldShortcut !== '') {
-    globalShortcut.unregister(oldShortcut)
+type ShortcutHandler = () => void | Promise<void>
+type ConfigUpdateChannel = 'appConfigUpdated' | 'controledMihomoConfigUpdated'
+
+function notifyConfigUpdated(channel: ConfigUpdateChannel): void {
+  for (const win of [mainWindow, floatingWindow]) {
+    if (!win) continue
+    try {
+      win.webContents.send(channel)
+    } catch {
+      // window may be closing
+    }
   }
-  if (newShortcut === '') {
-    return true
+}
+
+function notify(title: string): void {
+  try {
+    new Notification({ title }).show()
+  } catch {
+    // notifications may be unavailable
   }
+}
+
+function buildHandler(action: string): ShortcutHandler {
   switch (action) {
-    case 'showWindowShortcut': {
-      return globalShortcut.register(newShortcut, () => {
+    case 'showWindowShortcut':
+      return () => {
         triggerMainWindow(true)
-      })
-    }
-    case 'showFloatingWindowShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'showFloatingWindowShortcut':
+      return async () => {
         await triggerFloatingWindow()
-      })
-    }
-    case 'triggerSysProxyShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
-        const {
-          sysProxy: { enable }
-        } = await getAppConfig()
+      }
+    case 'triggerSysProxyShortcut':
+      return async () => {
         try {
+          const {
+            sysProxy: { enable }
+          } = await getAppConfig()
           await triggerSysProxy(!enable)
           await patchAppConfig({ sysProxy: { enable: !enable } })
-          new Notification({
-            title: i18next.t(
+          notify(
+            i18next.t(
               !enable
                 ? 'common.notification.systemProxyEnabled'
                 : 'common.notification.systemProxyDisabled'
             )
-          }).show()
-          mainWindow?.webContents.send('appConfigUpdated')
-          floatingWindow?.webContents.send('appConfigUpdated')
-        } catch {
-          // ignore
+          )
+          notifyConfigUpdated('appConfigUpdated')
         } finally {
           ipcMain.emit('updateTrayMenu')
           await updateTrayIcon()
         }
-      })
-    }
-    case 'triggerTunShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
-        const { tun } = await getControledMihomoConfig()
-        const enable = tun?.enable ?? false
+      }
+    case 'triggerTunShortcut':
+      return async () => {
         try {
+          const { tun } = await getControledMihomoConfig()
+          const enable = tun?.enable ?? false
           if (!enable) {
             const hasPermissions = await checkMihomoCorePermissions()
             if (!hasPermissions) {
@@ -94,165 +101,165 @@ export async function registerShortcut(
           } else {
             await patchControledMihomoConfig({ tun: { enable: false } })
           }
-          new Notification({
-            title: i18next.t(
+          notify(
+            i18next.t(
               !enable ? 'common.notification.tunEnabled' : 'common.notification.tunDisabled'
             )
-          }).show()
-          mainWindow?.webContents.send('controledMihomoConfigUpdated')
-          floatingWindow?.webContents.send('appConfigUpdated')
-        } catch {
-          // ignore
+          )
+          notifyConfigUpdated('controledMihomoConfigUpdated')
         } finally {
           ipcMain.emit('updateTrayMenu')
           await updateTrayIcon()
         }
-      })
-    }
-    case 'ruleModeShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
-        await patchControledMihomoConfig({ mode: 'rule' })
-        new Notification({
-          title: i18next.t('common.notification.ruleMode')
-        }).show()
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
-        await updateTrayIcon()
-      })
-    }
-    case 'globalModeShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
-        await patchControledMihomoConfig({ mode: 'global' })
-        new Notification({
-          title: i18next.t('common.notification.globalMode')
-        }).show()
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
-        await updateTrayIcon()
-      })
-    }
-    case 'directModeShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
-        await patchControledMihomoConfig({ mode: 'direct' })
-        new Notification({
-          title: i18next.t('common.notification.directMode')
-        }).show()
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
-        await updateTrayIcon()
-      })
-    }
-    case 'quitWithoutCoreShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'ruleModeShortcut':
+      return async () => {
+        try {
+          await patchControledMihomoConfig({ mode: 'rule' })
+          notify(i18next.t('common.notification.ruleMode'))
+          notifyConfigUpdated('controledMihomoConfigUpdated')
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+          await updateTrayIcon()
+        }
+      }
+    case 'globalModeShortcut':
+      return async () => {
+        try {
+          await patchControledMihomoConfig({ mode: 'global' })
+          notify(i18next.t('common.notification.globalMode'))
+          notifyConfigUpdated('controledMihomoConfigUpdated')
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+          await updateTrayIcon()
+        }
+      }
+    case 'directModeShortcut':
+      return async () => {
+        try {
+          await patchControledMihomoConfig({ mode: 'direct' })
+          notify(i18next.t('common.notification.directMode'))
+          notifyConfigUpdated('controledMihomoConfigUpdated')
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+          await updateTrayIcon()
+        }
+      }
+    case 'quitWithoutCoreShortcut':
+      return async () => {
         await quitWithoutCore()
-      })
-    }
-    case 'restartAppShortcut': {
-      return globalShortcut.register(newShortcut, () => {
+      }
+    case 'restartAppShortcut':
+      return () => {
         app.relaunch()
         app.quit()
-      })
-    }
-    case 'copyEnvShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'copyEnvShortcut':
+      return async () => {
         const shellType = process.platform === 'win32' ? 'powershell' : 'bash'
         try {
           await copyEnv(shellType)
-          new Notification({
-            title: i18next.t('common.notification.copyEnvSuccess')
-          }).show()
+          notify(i18next.t('common.notification.copyEnvSuccess'))
         } catch (error) {
-          new Notification({
-            title: error instanceof Error ? error.message : String(error)
-          }).show()
+          notify(error instanceof Error ? error.message : String(error))
         }
-      })
-    }
+      }
+    default:
+      throw new Error(`Unknown action: ${action}`)
   }
-  throw new Error('Unknown action')
+}
+
+function wrapHandler(action: string, handler: ShortcutHandler): () => void {
+  return (): void => {
+    void Promise.resolve()
+      .then(handler)
+      .catch((error: unknown) => {
+        logger.error(`Shortcut action ${action} failed`, error)
+        notify(
+          i18next.t('common.error.shortcutRegistrationFailedWithError', {
+            error: error instanceof Error ? error.message : String(error)
+          })
+        )
+      })
+  }
+}
+
+export async function registerShortcut(
+  oldShortcut: string,
+  newShortcut: string,
+  action: string
+): Promise<boolean> {
+  const handler = buildHandler(action)
+
+  if (oldShortcut === newShortcut) {
+    return true
+  }
+
+  if (newShortcut === '') {
+    if (oldShortcut !== '') globalShortcut.unregister(oldShortcut)
+    return true
+  }
+
+  let registered = false
+  try {
+    registered = globalShortcut.register(newShortcut, wrapHandler(action, handler))
+  } catch (error: unknown) {
+    logger.error(`Failed to register shortcut ${newShortcut} for ${action}`, error)
+  }
+
+  if (!registered) {
+    if (oldShortcut !== '') {
+      try {
+        if (!globalShortcut.register(oldShortcut, wrapHandler(action, handler))) {
+          logger.warn(`Failed to restore shortcut ${oldShortcut} for ${action}`)
+        }
+      } catch (error: unknown) {
+        logger.warn(`Failed to restore shortcut ${oldShortcut} for ${action}`, error)
+      }
+    }
+    return false
+  }
+
+  if (oldShortcut !== '') {
+    globalShortcut.unregister(oldShortcut)
+  }
+  return true
 }
 
 export async function initShortcut(): Promise<void> {
-  const {
-    showFloatingWindowShortcut,
-    showWindowShortcut,
-    triggerSysProxyShortcut,
-    triggerTunShortcut,
-    ruleModeShortcut,
-    globalModeShortcut,
-    directModeShortcut,
-    quitWithoutCoreShortcut,
-    restartAppShortcut,
-    copyEnvShortcut
-  } = await getAppConfig()
-  if (showWindowShortcut) {
+  const config = await getAppConfig()
+  const actions = [
+    'showWindowShortcut',
+    'showFloatingWindowShortcut',
+    'triggerSysProxyShortcut',
+    'triggerTunShortcut',
+    'ruleModeShortcut',
+    'globalModeShortcut',
+    'directModeShortcut',
+    'quitWithoutCoreShortcut',
+    'restartAppShortcut',
+    'copyEnvShortcut'
+  ] as const
+
+  const failed: string[] = []
+  for (const action of actions) {
+    const shortcut = config[action]
+    if (!shortcut) continue
     try {
-      await registerShortcut('', showWindowShortcut, 'showWindowShortcut')
-    } catch {
-      // ignore
+      const ok = await registerShortcut('', shortcut, action)
+      if (!ok) failed.push(`${action}=${shortcut}`)
+    } catch (error: unknown) {
+      logger.warn(`Failed to register shortcut for ${action}`, error)
+      failed.push(`${action}=${shortcut}`)
     }
   }
-  if (showFloatingWindowShortcut) {
-    try {
-      await registerShortcut('', showFloatingWindowShortcut, 'showFloatingWindowShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (triggerSysProxyShortcut) {
-    try {
-      await registerShortcut('', triggerSysProxyShortcut, 'triggerSysProxyShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (triggerTunShortcut) {
-    try {
-      await registerShortcut('', triggerTunShortcut, 'triggerTunShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (ruleModeShortcut) {
-    try {
-      await registerShortcut('', ruleModeShortcut, 'ruleModeShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (globalModeShortcut) {
-    try {
-      await registerShortcut('', globalModeShortcut, 'globalModeShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (directModeShortcut) {
-    try {
-      await registerShortcut('', directModeShortcut, 'directModeShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (quitWithoutCoreShortcut) {
-    try {
-      await registerShortcut('', quitWithoutCoreShortcut, 'quitWithoutCoreShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (restartAppShortcut) {
-    try {
-      await registerShortcut('', restartAppShortcut, 'restartAppShortcut')
-    } catch {
-      // ignore
-    }
-  }
-  if (copyEnvShortcut) {
-    try {
-      await registerShortcut('', copyEnvShortcut, 'copyEnvShortcut')
-    } catch {
-      // ignore
-    }
+
+  if (failed.length > 0) {
+    logger.warn(`Failed to register ${failed.length} shortcut(s): ${failed.join(', ')}`)
+    notify(
+      i18next.t('common.error.shortcutRegistrationFailedWithError', {
+        error: failed.join(', ')
+      })
+    )
   }
 }

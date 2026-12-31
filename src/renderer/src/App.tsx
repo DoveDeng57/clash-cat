@@ -12,6 +12,7 @@ import { platform } from '@renderer/utils/init'
 import { TitleBarOverlayOptions } from 'electron'
 import { useTrafficLogger } from '@renderer/hooks/use-traffic-logger'
 import { useDnsOverrideAutoDisabledNotice } from '@renderer/hooks/use-dns-override-notice'
+import { useCoreRestartFailedNotice } from '@renderer/hooks/use-core-restart-failed-notice'
 import { createTourDriver, getDriver, startTourIfNeeded } from '@renderer/utils/tour'
 import { hasPendingPluginFile, subscribePluginFile } from '@renderer/utils/plugin-file-open'
 import 'driver.js/dist/driver.css'
@@ -20,7 +21,8 @@ import { DEFAULT_ENABLE_TRAFFIC_LOGGER } from '../../shared/appConfig'
 import SiderItem from './components/sider/sider-item'
 import MihomoIcon from './components/base/mihomo-icon'
 import UiPromptModal from './components/base/ui-prompt-modal'
-import { getSiderCardByPath } from './utils/sider'
+import { calculateSiderWidth, getSiderCardByPath } from './utils/sider'
+import { startPointerDrag } from './utils/pointer-drag'
 import { markInitialContentPartReady } from './utils/startup'
 
 export { getDriver }
@@ -62,11 +64,13 @@ const App: React.FC = () => {
   } = appConfig || {}
   useTrafficLogger(enableTrafficLogger)
   useDnsOverrideAutoDisabledNotice()
+  useCoreRestartFailedNotice()
   const narrowWidth = platform === 'darwin' ? 70 : 60
+  const rootRef = useRef<HTMLDivElement>(null)
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
   const [siderWidthValue, setSiderWidthValue] = useState(siderWidth)
   const siderWidthValueRef = useRef(siderWidthValue)
   const [resizing, setResizing] = useState(false)
-  const resizingRef = useRef(resizing)
   const [siderHovered, setSiderHovered] = useState(false)
   const siderHoverTimerRef = useRef<number | undefined>(undefined)
   const siderPointerInsideRef = useRef(false)
@@ -121,6 +125,7 @@ const App: React.FC = () => {
   }, [useWindowFrame])
 
   useEffect(() => {
+    siderWidthValueRef.current = siderWidth
     setSiderWidthValue(siderWidth)
   }, [siderWidth])
 
@@ -140,8 +145,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     siderWidthValueRef.current = siderWidthValue
-    resizingRef.current = resizing
-  }, [siderWidthValue, resizing])
+  }, [siderWidthValue])
 
   useEffect(() => {
     window.clearTimeout(siderHoverTimerRef.current)
@@ -149,12 +153,45 @@ const App: React.FC = () => {
     return (): void => window.clearTimeout(siderHoverTimerRef.current)
   }, [siderCollapsed, resizing])
 
-  const onResizeEnd = useCallback((): void => {
-    if (resizingRef.current) {
-      setResizing(false)
-      patchAppConfig({ siderWidth: siderWidthValueRef.current })
+  useEffect(() => {
+    return (): void => {
+      resizeCleanupRef.current?.()
+      resizeCleanupRef.current = null
     }
-  }, [patchAppConfig])
+  }, [])
+
+  const applySiderPreviewWidth = useCallback((width: number): void => {
+    rootRef.current?.style.setProperty('--sider-width', `${width}px`)
+  }, [])
+
+  const startSiderResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>): void => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      e.preventDefault()
+      resizeCleanupRef.current?.()
+      setResizing(true)
+      resizeCleanupRef.current = startPointerDrag(e.clientX, {
+        onMove: (clientX) => {
+          applySiderPreviewWidth(calculateSiderWidth(clientX, narrowWidth))
+        },
+        onEnd: (clientX) => {
+          resizeCleanupRef.current = null
+          const width = calculateSiderWidth(clientX, narrowWidth)
+          applySiderPreviewWidth(width)
+          siderWidthValueRef.current = width
+          setSiderWidthValue(width)
+          setResizing(false)
+          void patchAppConfig({ siderWidth: width })
+        },
+        onCancel: () => {
+          resizeCleanupRef.current = null
+          applySiderPreviewWidth(siderWidthValueRef.current)
+          setResizing(false)
+        }
+      })
+    },
+    [applySiderPreviewWidth, narrowWidth, patchAppConfig]
+  )
 
   useEffect(() => {
     if (!ready || !hasAppConfig) return
@@ -177,29 +214,14 @@ const App: React.FC = () => {
     })
   }, [customTheme, setTitlebar])
 
-  useEffect(() => {
-    window.addEventListener('mouseup', onResizeEnd)
-    return (): void => window.removeEventListener('mouseup', onResizeEnd)
-  }, [onResizeEnd])
-
   return (
     <div
-      onMouseMove={(e) => {
-        if (!resizing) return
-        if (e.clientX <= 150) {
-          setSiderWidthValue(narrowWidth)
-        } else if (e.clientX <= 250) {
-          setSiderWidthValue(250)
-        } else if (e.clientX >= 400) {
-          setSiderWidthValue(400)
-        } else {
-          setSiderWidthValue(e.clientX)
-        }
-      }}
+      ref={rootRef}
+      style={{ '--sider-width': `${siderWidthValue}px` } as CSSProperties}
       className={`w-full h-screen flex ${resizing ? 'cursor-ew-resize' : ''}`}
     >
       <div
-        style={{ width: siderWidthValue }}
+        style={{ width: `var(--sider-width, ${siderWidthValue}px)` }}
         className="relative z-20 h-full shrink-0"
         onPointerEnter={(event) => {
           if (event.pointerType === 'touch' || !siderCollapsed || resizing) return
@@ -263,7 +285,7 @@ const App: React.FC = () => {
           </div>
         ) : (
           <div
-            style={{ width: `${siderWidthValue}px` }}
+            style={{ width: `var(--sider-width, ${siderWidthValue}px)` }}
             className="side h-full overflow-y-auto no-scrollbar"
           >
             <div className="app-drag sticky top-0 z-40 backdrop-blur bg-transparent h-12.25">
@@ -300,23 +322,26 @@ const App: React.FC = () => {
       </div>
 
       <div
-        onMouseDown={() => {
-          setResizing(true)
-        }}
+        onPointerDown={startSiderResize}
         style={{
           position: 'fixed',
           zIndex: 50,
-          left: `${displayedSiderWidth - 2}px`,
+          left: resizing
+            ? `calc(var(--sider-width, ${siderWidthValue}px) - 2px)`
+            : `${displayedSiderWidth - 2}px`,
           width: '5px',
           height: '100vh',
-          cursor: 'ew-resize'
+          cursor: 'ew-resize',
+          touchAction: 'none'
         }}
         data-animated={siderCollapsed && !disableAnimations && !resizing}
         className={`sider-resize-handle ${resizing ? 'bg-primary' : ''}`}
       />
       <Divider orientation="vertical" />
       <div
-        style={{ width: `calc(100% - ${siderWidthValue + 1}px)` }}
+        style={{
+          width: `calc(100% - var(--sider-width, ${siderWidthValue}px) - 1px)`
+        }}
         className="main relative z-0 grow h-full overflow-y-auto"
       >
         <Suspense fallback={<div className="h-full w-full bg-content1" />}>

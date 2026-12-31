@@ -34,9 +34,59 @@ import { includesIgnoreCase } from '@renderer/utils/includes'
 import { useTranslation } from 'react-i18next'
 import { IoMdPause, IoMdPlay } from 'react-icons/io'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
+import { mapWithConcurrency } from '@renderer/utils/concurrency'
+import { toast } from '@renderer/components/base/toast'
 
-let cachedConnections: IMihomoConnectionDetail[] = []
+interface CachedConnectionsSnapshot {
+  all: IMihomoConnectionDetail[]
+  active: IMihomoConnectionDetail[]
+  closed: IMihomoConnectionDetail[]
+  updatedAt: number
+}
+let cachedSnapshot: CachedConnectionsSnapshot = {
+  all: [],
+  active: [],
+  closed: [],
+  updatedAt: Date.now()
+}
 const CONNECTIONS_FILTER_KEY = 'connections-filter'
+
+export function connectionSearchText(connection: IMihomoConnectionDetail): string {
+  const metadata = connection.metadata
+  return [
+    connection.id,
+    connection.start,
+    connection.rule,
+    connection.rulePayload,
+    connection.chains.join(' '),
+    connection.providerChains.join(' '),
+    connection.smartDistribution,
+    metadata.network,
+    metadata.type,
+    metadata.sourceIP,
+    metadata.sourceGeoIP.join(' '),
+    metadata.sourceIPASN,
+    metadata.destinationIP,
+    metadata.destinationGeoIP.join(' '),
+    metadata.destinationIPASN,
+    metadata.sourcePort,
+    metadata.destinationPort,
+    metadata.inboundIP,
+    metadata.inboundPort,
+    metadata.inboundName,
+    metadata.inboundUser,
+    metadata.host,
+    metadata.dnsMode,
+    metadata.process,
+    metadata.processPath,
+    metadata.specialProxy,
+    metadata.specialRules,
+    metadata.remoteDestination,
+    metadata.sniffHost
+  ]
+    .filter(Boolean)
+    .join('\0')
+}
 
 const Connections: React.FC = () => {
   const { t } = useTranslation()
@@ -57,9 +107,15 @@ const Connections: React.FC = () => {
     displayAppName = true
   } = appConfigValues
   const [connectionsInfo, setConnectionsInfo] = useState<IMihomoConnectionsInfo>()
-  const [allConnections, setAllConnections] = useState<IMihomoConnectionDetail[]>(cachedConnections)
-  const [activeConnections, setActiveConnections] = useState<IMihomoConnectionDetail[]>([])
-  const [closedConnections, setClosedConnections] = useState<IMihomoConnectionDetail[]>([])
+  const [allConnections, setAllConnections] = useState<IMihomoConnectionDetail[]>(
+    cachedSnapshot.all
+  )
+  const [activeConnections, setActiveConnections] = useState<IMihomoConnectionDetail[]>(
+    cachedSnapshot.active
+  )
+  const [closedConnections, setClosedConnections] = useState<IMihomoConnectionDetail[]>(
+    cachedSnapshot.closed
+  )
   const connectionApps = useConnectionApps(
     activeConnections,
     closedConnections,
@@ -74,11 +130,13 @@ const Connections: React.FC = () => {
 
   const activeConnectionsRef = useRef(activeConnections)
   const allConnectionsRef = useRef(allConnections)
+  const closedConnectionsRef = useRef(closedConnections)
 
   useEffect(() => {
     activeConnectionsRef.current = activeConnections
     allConnectionsRef.current = allConnections
-  }, [activeConnections, allConnections])
+    closedConnectionsRef.current = closedConnections
+  }, [activeConnections, allConnections, closedConnections])
 
   useEffect(() => {
     localStorage.setItem(CONNECTIONS_FILTER_KEY, filter)
@@ -124,10 +182,9 @@ const Connections: React.FC = () => {
     const filtered =
       filter === ''
         ? connections
-        : connections.filter((connection) => {
-            const raw = JSON.stringify(connection)
-            return includesIgnoreCase(raw, filter)
-          })
+        : connections.filter((connection) =>
+            includesIgnoreCase(connectionSearchText(connection), filter)
+          )
 
     if (viewMode === 'list' && connectionOrderBy) {
       return [...filtered].sort((a, b) => {
@@ -164,37 +221,73 @@ const Connections: React.FC = () => {
     viewMode
   ])
 
-  const closeAllConnections = useCallback((): void => {
-    tab === 'active' ? mihomoCloseAllConnections() : trashAllClosedConnection()
-  }, [tab])
+  const trashAllClosedConnection = useCallback((): void => {
+    const trashIds = new Set(closedConnectionsRef.current.map((conn) => conn.id))
+    const nextAll = allConnectionsRef.current.filter((conn) => !trashIds.has(conn.id))
+    allConnectionsRef.current = nextAll
+    closedConnectionsRef.current = []
+    cachedSnapshot = { ...cachedSnapshot, all: nextAll, closed: [] }
+    setAllConnections(nextAll)
+    setClosedConnections([])
+  }, [])
+
+  const trashClosedConnection = useCallback((id: string): void => {
+    const nextAll = allConnectionsRef.current.filter((conn) => conn.id !== id)
+    const nextClosed = closedConnectionsRef.current.filter((conn) => conn.id !== id)
+    allConnectionsRef.current = nextAll
+    closedConnectionsRef.current = nextClosed
+    cachedSnapshot = { ...cachedSnapshot, all: nextAll, closed: nextClosed }
+    setAllConnections(nextAll)
+    setClosedConnections(nextClosed)
+  }, [])
+
+  const closeAllConnections = useCallback(async (): Promise<void> => {
+    if (tab !== 'active') {
+      trashAllClosedConnection()
+      return
+    }
+    if (filter === '') {
+      try {
+        await mihomoCloseAllConnections()
+        toast.success(t('connections.closeAll'))
+      } catch (e) {
+        toast.error(String(e))
+      }
+      return
+    }
+    if (filteredConnections.length === 0) return
+
+    const results = await mapWithConcurrency(
+      filteredConnections,
+      8,
+      async (conn): Promise<PromiseSettledResult<void>> => {
+        const [result] = await Promise.allSettled([mihomoCloseConnection(conn.id)])
+        return result
+      }
+    )
+    const failed = results.filter((result) => result.status === 'rejected').length
+    const success = results.length - failed
+    if (failed === 0) {
+      toast.success(t('connections.closeAllSuccess', { success }))
+    } else if (success === 0) {
+      toast.error(t('connections.closeAllFailed', { failed }))
+    } else {
+      toast.warning(t('connections.closeAllPartial', { success, failed }))
+    }
+  }, [tab, filter, filteredConnections, t, trashAllClosedConnection])
 
   const closeConnection = useCallback(
     (id: string): void => {
-      tab === 'active' ? mihomoCloseConnection(id) : trashClosedConnection(id)
+      if (tab === 'active') {
+        void mihomoCloseConnection(id).catch((e) => {
+          toast.error(String(e))
+        })
+      } else {
+        trashClosedConnection(id)
+      }
     },
-    [tab]
+    [tab, trashClosedConnection]
   )
-
-  const trashAllClosedConnection = (): void => {
-    setClosedConnections((closedConns) => {
-      const trashIds = new Set(closedConns.map((conn) => conn.id))
-      setAllConnections((allConns) => {
-        const filtered = allConns.filter((conn) => !trashIds.has(conn.id))
-        cachedConnections = filtered
-        return filtered
-      })
-      return []
-    })
-  }
-
-  const trashClosedConnection = (id: string): void => {
-    setAllConnections((allConns) => {
-      const filtered = allConns.filter((conn) => conn.id !== id)
-      cachedConnections = filtered
-      return filtered
-    })
-    setClosedConnections((closedConns) => closedConns.filter((conn) => conn.id !== id))
-  }
 
   useEffect(() => {
     let pendingInfo: IMihomoConnectionsInfo | undefined
@@ -204,6 +297,8 @@ const Connections: React.FC = () => {
       setConnectionsInfo(info)
 
       if (!info.connections) return
+      const now = Date.now()
+      const elapsedSeconds = Math.max((now - cachedSnapshot.updatedAt) / 1000, 0.001)
       // O(n+m) merge using Map instead of O(n²) unionWith
       const allConnsMap = new Map(allConnectionsRef.current.map((c) => [c.id, c]))
       activeConnectionsRef.current.forEach((c) => allConnsMap.set(c.id, c))
@@ -215,8 +310,10 @@ const Connections: React.FC = () => {
         return {
           ...conn,
           isActive: true,
-          downloadSpeed: preConn ? conn.download - preConn.download : 0,
-          uploadSpeed: preConn ? conn.upload - preConn.upload : 0
+          downloadSpeed: preConn
+            ? Math.max(0, conn.download - preConn.download) / elapsedSeconds
+            : 0,
+          uploadSpeed: preConn ? Math.max(0, conn.upload - preConn.upload) / elapsedSeconds : 0
         }
       })
       // O(n+m) difference using Set instead of O(n²) differenceWith
@@ -231,33 +328,59 @@ const Connections: React.FC = () => {
         }))
 
       const sliced = allConns.slice(-(activeConns.length + 200))
+      activeConnectionsRef.current = activeConns
+      closedConnectionsRef.current = closedConns
+      allConnectionsRef.current = sliced
+      cachedSnapshot = {
+        all: sliced,
+        active: activeConns,
+        closed: closedConns,
+        updatedAt: now
+      }
       setActiveConnections(activeConns)
       setClosedConnections(closedConns)
       setAllConnections(sliced)
-      cachedConnections = sliced
+    }
+
+    const flushFrame = (): void => {
+      frameId = undefined
+      const latestInfo = pendingInfo
+      pendingInfo = undefined
+      if (latestInfo && !document.hidden) updateConnections(latestInfo)
+    }
+
+    const scheduleFrame = (): void => {
+      if (frameId !== undefined || !pendingInfo || document.hidden) return
+      frameId = window.requestAnimationFrame(flushFrame)
     }
 
     const handler = (_e: unknown, ...args: unknown[]): void => {
       const info = args[0] as IMihomoConnectionsInfo | undefined
-      if (!info || document.hidden) return
-
+      if (!info) return
       pendingInfo = info
-      if (frameId !== undefined) return
-      frameId = window.requestAnimationFrame(() => {
-        frameId = undefined
-        const latestInfo = pendingInfo
-        pendingInfo = undefined
-        if (latestInfo && !document.hidden) updateConnections(latestInfo)
-      })
+      scheduleFrame()
+    }
+
+    const handleVisibilityChange = (): void => {
+      if (document.hidden) {
+        if (frameId !== undefined) {
+          window.cancelAnimationFrame(frameId)
+          frameId = undefined
+        }
+      } else {
+        scheduleFrame()
+      }
     }
 
     let unsubscribe: (() => void) | null = null
     if (!isPaused) {
       unsubscribe = window.electron.ipcRenderer.on('mihomoConnections', handler)
+      document.addEventListener('visibilitychange', handleVisibilityChange)
     }
 
     return (): void => {
       unsubscribe?.()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       if (frameId !== undefined) window.cancelAnimationFrame(frameId)
       pendingInfo = undefined
     }
@@ -353,14 +476,8 @@ const Connections: React.FC = () => {
               isIconOnly
               size="sm"
               variant="light"
-              onPress={() => {
-                if (filter === '') {
-                  closeAllConnections()
-                } else {
-                  filteredConnections.forEach((conn) => {
-                    closeConnection(conn.id)
-                  })
-                }
+              onPress={async () => {
+                await closeAllConnections()
               }}
             >
               {tab === 'active' ? <CgClose className="text-lg" /> : <CgTrash className="text-lg" />}

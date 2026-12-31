@@ -91,6 +91,7 @@ const validInvokeChannels = [
   'exportLocalConfig',
   'getFilePath',
   'readTextFile',
+  'selectTextFileForImport',
   'readImageFileDataURL',
   'openFile',
   // Core
@@ -198,6 +199,7 @@ const validListenChannels = [
   'pluginConfigUpdated',
   'openPluginFile',
   'dnsOverrideAutoDisabled',
+  'coreRestartFailed',
   'uiPrompt',
   'menuBarAppearanceChanged'
 ] as const

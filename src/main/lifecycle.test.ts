@@ -201,3 +201,26 @@ describe('hardware acceleration setting', () => {
     expect(h.app.disableHardwareAcceleration).not.toHaveBeenCalled()
   })
 })
+
+describe('shell command builders', () => {
+  it('quotes each shell argument with single quotes', async () => {
+    const { quoteShArgument } = await import('./lifecycle')
+
+    expect(quoteShArgument(String.raw`/opt/My App/a b`)).toBe(`'/opt/My App/a b'`)
+    expect(quoteShArgument(String.raw`a'b$c\d`)).toBe(`'a'\\''b$c\\d'`)
+  })
+
+  it('builds the Linux relaunch script from escaped argv', async () => {
+    const { buildRelaunchScript } = await import('./lifecycle')
+    const script = buildRelaunchScript(4321, [
+      String.raw`/opt/My App/clash party`,
+      String.raw`--config=C:\a b\$x`,
+      `it's`
+    ])
+
+    expect(script).toContain('while kill -0 4321 2>/dev/null; do')
+    expect(script).toContain(
+      String.raw`'/opt/My App/clash party' '--config=C:\a b\$x' 'it'\''s' & disown`
+    )
+  })
+})

@@ -1,6 +1,6 @@
 import { mkdir, rm, readdir, cp, stat } from 'fs/promises'
 import { existsSync } from 'fs'
-import { exec, execFile } from 'child_process'
+import { execFile } from 'child_process'
 import { promisify } from 'util'
 import path from 'path'
 import { app, dialog } from 'electron'
@@ -83,7 +83,7 @@ export function showErrorBoxAsync(titleKey: string, message: string): void {
   dialog.showMessageBox({ type: 'error', title, message: title, detail: message }).catch(() => {})
 }
 
-async function fixDataDirPermissions(): Promise<void> {
+export async function fixDataDirPermissions(): Promise<void> {
   if (process.platform !== 'darwin') return
 
   const dataDirPath = dataDir()
@@ -94,12 +94,13 @@ async function fixDataDirPermissions(): Promise<void> {
     const currentUid = process.getuid?.() || 0
 
     if (stats.uid === 0 && currentUid !== 0) {
-      const execPromise = promisify(exec)
       const username = process.env.USER || process.env.LOGNAME
-      if (username) {
-        await execPromise(`chown -R "${username}:staff" "${dataDirPath}"`)
-        await execPromise(`chmod -R u+rwX "${dataDirPath}"`)
-      }
+      if (!username || !/^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(username)) return
+      const execFilePromise = promisify(execFile)
+      await execFilePromise('chown', ['-R', `${username}:staff`, dataDirPath], {
+        timeout: 10000
+      })
+      await execFilePromise('chmod', ['-R', 'u+rwX', dataDirPath], { timeout: 10000 })
     }
   } catch {
     // ignore
@@ -161,12 +162,23 @@ async function initConfig(): Promise<void> {
   )
 }
 
+const LEGACY_CORE_PROCESS_NAMES = new Set([
+  'mihomo.exe',
+  'mihomo-alpha.exe',
+  'mihomo-smart.exe',
+  'mihomo-specific.exe',
+  'mihomo-specific'
+])
+
+export function isLegacyCoreProcessName(name: string): boolean {
+  return LEGACY_CORE_PROCESS_NAMES.has(name.toLowerCase())
+}
+
 async function killOldMihomoProcesses(): Promise<void> {
   if (process.platform !== 'win32') return
 
   try {
     const execFilePromise = promisify(execFile)
-    const coreNames = new Set(['mihomo.exe', 'mihomo-alpha.exe', 'mihomo-smart.exe'])
     const { stdout } = await execFilePromise('tasklist', ['/FO', 'CSV', '/NH'], {
       windowsHide: true,
       timeout: 3000,
@@ -179,7 +191,7 @@ async function killOldMihomoProcesses(): Promise<void> {
       .filter((line) => line && !line.includes('INFO:'))
       .map((line) => {
         const [, imageName, pid] = line.match(/^"([^"]+)","(\d+)"/) || []
-        if (!imageName || !coreNames.has(imageName.toLowerCase())) return NaN
+        if (!imageName || !isLegacyCoreProcessName(imageName)) return NaN
         return parseInt(pid, 10)
       })
       .filter((pid) => !isNaN(pid) && pid !== process.pid)

@@ -21,8 +21,7 @@ const h = vi.hoisted(() => ({
     getProfileImportInfo: vi.fn<(item: { url: string }) => Promise<Partial<IProfileItem>>>(),
     getLocalConfig: vi.fn<(id?: string) => Promise<{ modules: Record<string, string> }>>(),
     previewLocalConfig: vi.fn<(id?: string) => Promise<{ references: { outbounds: string[] } }>>(),
-    getFilePath: vi.fn<() => Promise<string[]>>(),
-    readTextFile: vi.fn<() => Promise<string>>()
+    selectTextFileForImport: vi.fn<() => Promise<{ name: string; content: string } | null>>()
   },
   toast: { error: vi.fn() },
   swr: { mutate: vi.fn() },

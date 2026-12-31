@@ -1,10 +1,13 @@
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import { readFileSync } from 'fs'
 import { is } from '@electron-toolkit/utils'
 import { app, BrowserWindow, ipcMain, screen } from 'electron'
 import windowStateKeeper from 'electron-window-state'
 import { getAppConfig, patchAppConfig } from '../config'
 import { floatingWindowLogger } from '../utils/logger'
+import { installNavigationGuard } from '../utils/navigationGuard'
+import { registerTrustedWebContents, unregisterTrustedWebContents } from '../utils/trustedContents'
 import { applyTheme } from './theme'
 import { buildContextMenu, showTrayIcon } from './tray'
 
@@ -83,7 +86,8 @@ async function createFloatingWindow(): Promise<void> {
         spellcheck: false,
         sandbox: false,
         nodeIntegration: false,
-        contextIsolation: true
+        contextIsolation: true,
+        devTools: is.dev || process.env['CLASH_ALLOW_DEVTOOLS'] === '1'
       }
     }
 
@@ -98,6 +102,17 @@ async function createFloatingWindow(): Promise<void> {
     created = win
     floatingWindow = win
     floatingWindowState.manage(floatingWindow)
+
+    const devRendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+    const url = devRendererUrl
+      ? `${devRendererUrl}/floating.html`
+      : join(__dirname, '../renderer/floating.html')
+    const trustedUrl = devRendererUrl ? url : pathToFileURL(url).toString()
+
+    const floatingContents = win.webContents
+    registerTrustedWebContents(floatingContents, { allowedUrl: trustedUrl })
+    installNavigationGuard(floatingContents, trustedUrl)
+    floatingContents.once('destroyed', () => unregisterTrustedWebContents(floatingContents))
 
     // 事件监听器
     floatingWindow.webContents.on('render-process-gone', (_, details) => {
@@ -144,12 +159,6 @@ async function createFloatingWindow(): Promise<void> {
         floatingWindow.webContents.send('appConfigUpdated')
       }
     })
-
-    // 加载页面
-    const url =
-      is.dev && process.env['ELECTRON_RENDERER_URL']
-        ? `${process.env['ELECTRON_RENDERER_URL']}/floating.html`
-        : join(__dirname, '../renderer/floating.html')
 
     is.dev ? await floatingWindow.loadURL(url) : await floatingWindow.loadFile(url)
   } catch (error) {

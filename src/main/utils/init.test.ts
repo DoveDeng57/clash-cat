@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { safeShowErrorBox, showErrorBoxAsync } from './init'
+import { isLegacyCoreProcessName, safeShowErrorBox, showErrorBoxAsync } from './init'
 
 const h = vi.hoisted(() => ({
   isReady: vi.fn(),
@@ -62,5 +62,22 @@ describe('error boxes (#1339)', () => {
     safeShowErrorBox('common.error.initFailed', 'boom')
 
     expect(h.showErrorBox).toHaveBeenCalledWith(expect.any(String), 'boom')
+  })
+})
+
+describe('legacy core cleanup list', () => {
+  it.each([
+    'mihomo.exe',
+    'mihomo-alpha.exe',
+    'mihomo-smart.exe',
+    'mihomo-specific.exe',
+    'mihomo-specific',
+    'MIHOMO-SPECIFIC.EXE'
+  ])('recognizes %s as a legacy core process', (name) => {
+    expect(isLegacyCoreProcessName(name)).toBe(true)
+  })
+
+  it('ignores unrelated processes', () => {
+    expect(isLegacyCoreProcessName('mihomo-party.exe')).toBe(false)
   })
 })

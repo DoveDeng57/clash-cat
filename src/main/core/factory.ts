@@ -468,7 +468,7 @@ async function applyOverrides(
     const content = await getOverride(ov, item?.ext || 'js')
     switch (item?.ext) {
       case 'js':
-        profile = runOverrideScript(profile, content, item)
+        profile = await runOverrideScript(profile, content, item)
         break
       case 'yaml': {
         const decryptedContent = await decryptAgeContent(content, ageSecretKey, `override "${ov}"`)
@@ -482,11 +482,13 @@ async function applyOverrides(
   return profile
 }
 
-function runOverrideScript(
+const OVERRIDE_SCRIPT_TIMEOUT_MS = 5000
+
+async function runOverrideScript(
   profile: IMihomoConfig,
   script: string,
   item: IOverrideItem
-): IMihomoConfig {
+): Promise<IMihomoConfig> {
   const log = (type: string, data: string, flag = 'a'): void => {
     writeFileSync(overridePath(item.id, 'log'), `[${type}] ${data}\n`, {
       encoding: 'utf-8',
@@ -510,16 +512,42 @@ function runOverrideScript(
         }
       })
     }
-    vm.createContext(ctx)
-    // 脚本末尾没有换行或最后一行是 // 注释时，同一行的 main(...) 会失效，所以先换行再加分号
-    const code = `${script}\n;main(${JSON.stringify(profile)})`
+    const context = vm.createContext(ctx, { microtaskMode: 'afterEvaluate' })
+    // 脚本末尾没有换行或最后一行是 // 注释时，同一行的 main(...) 会失效；
+    // 异步 main 的结果在 afterEvaluate 微任务排空后从 state 中读取
+    const code = `${script}
+;(function () {
+  const state = { done: false, value: undefined, error: undefined }
+  try {
+    const result = main(${JSON.stringify(profile)})
+    if (result && typeof result.then === 'function') {
+      result.then(
+        (value) => { state.done = true; state.value = value },
+        (error) => { state.done = true; state.error = error }
+      )
+    } else {
+      state.done = true
+      state.value = result
+    }
+  } catch (error) {
+    state.done = true
+    state.error = error
+  }
+  return state
+})()`
     log('info', '开始执行脚本', 'w')
-    const newProfile = vm.runInContext(code, ctx)
-    if (typeof newProfile !== 'object') {
+    const scriptInstance = new vm.Script(code)
+    const state = scriptInstance.runInContext(context, {
+      timeout: OVERRIDE_SCRIPT_TIMEOUT_MS
+    }) as { done: boolean; value?: unknown; error?: unknown }
+    if (state.error !== undefined) throw state.error
+    if (!state.done) throw new Error('脚本未返回结果')
+    const newProfile = state.value
+    if (typeof newProfile !== 'object' || newProfile === null) {
       throw new Error('脚本返回值必须是对象')
     }
     log('info', '脚本执行成功')
-    return newProfile
+    return newProfile as IMihomoConfig
   } catch (e) {
     log('exception', `脚本执行失败：${e}`)
     return profile

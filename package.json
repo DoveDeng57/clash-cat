@@ -52,7 +52,6 @@
     "plist": "^5.2.2",
     "sysproxy-rs": "file:src\\native\\sysproxy",
     "toml-eslint-parser": "^0.10.1",
-    "undici": "^5.29.0",
     "ws": "^8.23.3",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"

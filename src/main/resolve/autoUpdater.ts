@@ -2,7 +2,7 @@ import { copyFile, rm, writeFile } from 'fs/promises'
 import path from 'path'
 import { existsSync } from 'fs'
 import os from 'os'
-import { exec, execSync, spawn } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { promisify } from 'util'
 import { createHash } from 'crypto'
 import { app, shell } from 'electron'
@@ -15,15 +15,61 @@ import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { checkAdminPrivileges } from '../core/manager'
 import { parse } from '../utils/yaml'
 import * as chromeRequest from '../utils/chromeRequest'
+import {
+  buildGitHubDownloadUrls as buildDownloadUrls,
+  normalizeGithubProxy
+} from '../utils/githubProxy'
 
-const GITHUB_PROXIES = [
-  'https://gh-proxy.org',
-  'https://ghfast.top',
-  'https://down.clashparty.org',
-  'https://download.mihomo.party'
-]
+const execFileAsync = promisify(execFile)
 
 let updateInstallPromise: Promise<void> | undefined
+
+export function buildPortableUpdatePowerShellScript(): string {
+  return [
+    `$ErrorActionPreference = 'Stop'`,
+    `$exitCode = 0`,
+    `try {`,
+    `  Start-Sleep -Seconds 2`,
+    `  & $env:CLASH_UPDATE_SEVEN_ZIP 'x' ("-o" + $env:CLASH_UPDATE_TARGET_DIR) '-y' $env:CLASH_UPDATE_ARCHIVE`,
+    `  if ($LASTEXITCODE -ne 0) { $exitCode = $LASTEXITCODE }`,
+    `} catch {`,
+    `  $exitCode = 1`,
+    `} finally {`,
+    `  try { Start-Process -FilePath $env:CLASH_UPDATE_APP_PATH -ErrorAction Stop } catch {}`,
+    `}`,
+    `exit $exitCode`
+  ].join('\n')
+}
+
+function encodePowerShellCommand(script: string): string {
+  return Buffer.from(script, 'utf16le').toString('base64')
+}
+
+function buildPortableUpdateHelperCommand(encodedScript: string): string {
+  return `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ${encodedScript}`
+}
+
+export function buildWindowsElevatedInstallerCommand(
+  installerPath: string,
+  installerArgs: string[]
+): string {
+  const quotePowerShell = (value: string): string => `'${value.replace(/'/g, "''")}'`
+  const args = installerArgs.map(quotePowerShell).join(', ')
+  return `Start-Process -FilePath ${quotePowerShell(installerPath)} -ArgumentList @(${args}) -Verb RunAs -WindowStyle Hidden`
+}
+
+export function buildPkgInstallScript(): string {
+  return [
+    'on run argv',
+    '  set pkgPath to item 1 of argv',
+    '  do shell script ("installer -pkg " & quoted form of pkgPath & " -target /") with administrator privileges',
+    'end run'
+  ].join('\n')
+}
+
+export function buildPkgInstallArgs(pkgPath: string): string[] {
+  return ['-e', buildPkgInstallScript(), '--', pkgPath]
+}
 
 interface GitHubReleaseAsset {
   name: string
@@ -32,13 +78,6 @@ interface GitHubReleaseAsset {
 
 interface GitHubRelease {
   assets?: GitHubReleaseAsset[]
-}
-
-function buildDownloadUrls(githubUrl: string, proxyPref = ''): string[] {
-  if (proxyPref === 'direct') return [githubUrl]
-  if (proxyPref && proxyPref !== 'auto') return [`${proxyPref}/${githubUrl}`]
-  // auto: try each proxy then fall back to direct
-  return [...GITHUB_PROXIES.map((p) => `${p}/${githubUrl}`), githubUrl]
 }
 
 async function tryDownload(
@@ -150,6 +189,7 @@ export function downloadAndInstallUpdate(version: string): Promise<void> {
 async function installUpdate(version: string): Promise<void> {
   const [{ 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed }, { githubProxy = '' }] =
     await Promise.all([getControledMihomoConfig(), getAppConfig()])
+  normalizeGithubProxy(githubProxy)
   const githubBase = `https://github.com/mihomo-party-org/mihomo-party/releases/download/v${version}/`
   const fileMap = {
     'win32-x64': `clash-party-windows-${version}-x64-setup.exe`,
@@ -169,9 +209,11 @@ async function installUpdate(version: string): Promise<void> {
     file = file.replace('windows', 'win7')
   }
   if (process.platform === 'darwin') {
-    const productVersion = execSync('sw_vers -productVersion', { encoding: 'utf8' })
-      .toString()
-      .trim()
+    const { stdout } = await execFileAsync('sw_vers', ['-productVersion'], {
+      encoding: 'utf8',
+      timeout: 5000
+    })
+    const productVersion = stdout.toString().trim()
     if (parseInt(productVersion) < 11) {
       file = file.replace('macos', 'catalina')
     }
@@ -231,16 +273,16 @@ async function installUpdate(version: string): Promise<void> {
             stdio: 'ignore'
           }).unref()
         } else {
-          // 提升权限安装
-          const escapedPath = installerPath.replace(/'/g, "''")
-          const argsString = installerArgs.map((arg) => arg.replace(/'/g, "''")).join("', '")
-
-          const command = `powershell -NoProfile -Command "Start-Process -FilePath '${escapedPath}' -ArgumentList '${argsString}' -Verb RunAs -WindowStyle Hidden"`
+          const command = buildWindowsElevatedInstallerCommand(installerPath, installerArgs)
 
           await appLogger.info('Starting installer with elevated privileges')
 
-          const execPromise = promisify(exec)
-          await execPromise(command, { windowsHide: true })
+          const execFilePromise = promisify(execFile)
+          await execFilePromise(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', command],
+            { windowsHide: true }
+          )
 
           await appLogger.info('Installer started successfully with elevation')
         }
@@ -267,25 +309,32 @@ async function installUpdate(version: string): Promise<void> {
     }
     if (file.endsWith('.7z')) {
       await copyFile(path.join(resourcesFilesDir(), '7za.exe'), path.join(dataDir(), '7za.exe'))
-      spawn(
-        'cmd',
-        [
-          '/C',
-          `"timeout /t 2 /nobreak >nul && "${path.join(dataDir(), '7za.exe')}" x -o"${exeDir()}" -y "${path.join(dataDir(), file)}" & start "" "${exePath()}""`
-        ],
-        {
-          shell: true,
-          detached: true
+      const script = encodePowerShellCommand(buildPortableUpdatePowerShellScript())
+      // PowerShell 直接以 DETACHED_PROCESS 启动会立即退出且不执行脚本，
+      // 通过固定命令（仅含 base64 脚本，不含任何路径）的 cmd 包装器启动才能可靠脱离父进程。
+      // 所有路径通过环境变量传入，避免 cmd 解析特殊字符。
+      const child = spawn('cmd.exe', ['/d', '/s', '/c', buildPortableUpdateHelperCommand(script)], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          CLASH_UPDATE_SEVEN_ZIP: path.join(dataDir(), '7za.exe'),
+          CLASH_UPDATE_TARGET_DIR: exeDir(),
+          CLASH_UPDATE_ARCHIVE: path.join(dataDir(), file),
+          CLASH_UPDATE_APP_PATH: exePath()
         }
-      ).unref()
+      })
+      child.once('error', (error) => {
+        void appLogger.error('Failed to start portable update helper', error)
+      })
+      child.unref()
       app.quit()
     }
     if (file.endsWith('.pkg')) {
       try {
-        const execPromise = promisify(exec)
-        const shell = `installer -pkg ${path.join(dataDir(), file).replace(' ', '\\\\ ')} -target /`
-        const command = `do shell script "${shell}" with administrator privileges`
-        await execPromise(`osascript -e '${command}'`)
+        const execFilePromise = promisify(execFile)
+        await execFilePromise('osascript', buildPkgInstallArgs(path.join(dataDir(), file)))
         app.relaunch()
         app.quit()
       } catch {

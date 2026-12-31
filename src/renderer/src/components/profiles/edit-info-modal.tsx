@@ -27,8 +27,7 @@ import { useSWRConfig } from 'swr'
 import {
   mihomoHotReloadConfig,
   addProfileUpdater,
-  getFilePath,
-  readTextFile,
+  selectTextFileForImport,
   getProfileImportInfo,
   getLocalConfig,
   previewLocalConfig,
@@ -315,16 +314,14 @@ const EditInfoModal: React.FC<Props> = (props) => {
   }
 
   const selectLocalFile = async (): Promise<void> => {
-    const files = await getFilePath(['yml', 'yaml'])
-    if (!files?.length) return
+    const selected = await selectTextFileForImport(['yml', 'yaml'])
+    if (!selected) return
 
-    const file = await readTextFile(files[0])
-    const fileName = files[0].split('/').pop()?.split('\\').pop()
     setValues({
       ...values,
       type: 'local',
-      file,
-      name: values.name || fileName || values.name
+      file: selected.content,
+      name: values.name || selected.name || values.name
     })
   }
 

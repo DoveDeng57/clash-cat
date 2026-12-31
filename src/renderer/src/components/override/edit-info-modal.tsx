@@ -10,6 +10,7 @@ import {
 } from '@heroui/react'
 import React, { useState } from 'react'
 import { mihomoHotReloadConfig } from '@renderer/utils/ipc'
+import { parseOverrideUrl } from '../../utils/override-url'
 import { toast } from '@renderer/components/base/toast'
 import { useTranslation } from 'react-i18next'
 import SettingItem from '../base/base-setting-item'
@@ -23,9 +24,21 @@ const EditInfoModal: React.FC<Props> = (props) => {
   const { item, updateOverrideItem, onClose } = props
   const [values, setValues] = useState(item)
   const [saving, setSaving] = useState(false)
+  const [urlError, setUrlError] = useState<string | null>(null)
   const { t } = useTranslation()
 
   const onSave = async (): Promise<void> => {
+    if (values.type === 'remote') {
+      try {
+        parseOverrideUrl(values.url ?? '')
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e)
+        setUrlError(message)
+        toast.error(message)
+        return
+      }
+    }
+    setUrlError(null)
     setSaving(true)
     try {
       await updateOverrideItem(values)
@@ -69,8 +82,11 @@ const EditInfoModal: React.FC<Props> = (props) => {
                 size="sm"
                 className="w-50"
                 value={values.url}
+                isInvalid={Boolean(urlError)}
+                errorMessage={urlError ?? undefined}
                 onValueChange={(v) => {
                   setValues({ ...values, url: v })
+                  setUrlError(null)
                 }}
               />
             </SettingItem>

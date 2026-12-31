@@ -17,12 +17,13 @@ let testDir = ''
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
-  stopCore: vi.fn()
+  stopCore: vi.fn(),
+  getAppConfig: vi.fn()
 }))
 
 vi.mock('./chromeRequest', () => ({ get: mocks.get }))
 vi.mock('../core/manager', () => ({ stopCore: mocks.stopCore }))
-vi.mock('../config', () => ({ getAppConfig: () => Promise.resolve({ githubProxy: 'direct' }) }))
+vi.mock('../config', () => ({ getAppConfig: mocks.getAppConfig }))
 vi.mock('./dirs', () => ({
   specificCoreDir: () => join(testDir, 'data', 'cores'),
   mihomoCoreDir: () => join(testDir, 'bundle', 'sidecar')
@@ -48,6 +49,8 @@ beforeEach(() => {
   mkdirSync(bundle, { recursive: true })
   chmodSync(bundle, 0o555)
   vi.clearAllMocks()
+  mocks.getAppConfig.mockResolvedValue({ githubProxy: 'direct' })
+  mocks.stopCore.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -90,5 +93,88 @@ describe('installMihomoCore (#1269)', () => {
     expect(existsSync(join(testDir, 'data', 'cores', `temp-core.${isWin ? 'zip' : 'gz'}`))).toBe(
       false
     )
+    expect(readdirSync(join(testDir, 'data', 'cores'))).toEqual([])
+  })
+
+  it('serializes concurrent installs for the same target', async () => {
+    let resolveFirst: ((value: unknown) => void) | undefined
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    mocks.get.mockReturnValueOnce(first).mockResolvedValueOnce({
+      status: 200,
+      data: archive('core v2')
+    })
+    const { installMihomoCore } = await import('./github')
+
+    const firstInstall = installMihomoCore('v1.0.0')
+    const secondInstall = installMihomoCore('v2.0.0')
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+
+    resolveFirst?.({ status: 200, data: archive('core v1') })
+    await Promise.all([firstInstall, secondInstall])
+
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(mocks.stopCore).toHaveBeenCalledWith(true)
+    expect(readFileSync(join(testDir, 'data', 'cores', coreFile), 'utf8')).toBe('core v2')
+    expect(readdirSync(join(testDir, 'data', 'cores'))).toEqual([coreFile])
+  })
+})
+
+describe('github proxy validation', () => {
+  it.each([
+    ['http://proxy.example'],
+    ['file:///tmp/proxy'],
+    ['ftp://proxy.example'],
+    ['https://user:pass@proxy.example'],
+    ['not-a-url']
+  ])('rejects invalid proxy %s', async (githubProxy) => {
+    mocks.getAppConfig.mockResolvedValue({ githubProxy })
+    const { downloadGitHubAsset } = await import('./github')
+
+    await expect(
+      downloadGitHubAsset('https://github.com/file.zip', join(testDir, 'file.zip'))
+    ).rejects.toThrow()
+    expect(mocks.get).not.toHaveBeenCalled()
+  })
+
+  it('builds proxied URLs with URL and normalizes the base path', async () => {
+    mocks.getAppConfig.mockResolvedValue({ githubProxy: 'https://proxy.example/base/' })
+    mocks.get.mockResolvedValue({ status: 200, data: Buffer.from('ok') })
+    const { downloadGitHubAsset } = await import('./github')
+
+    await downloadGitHubAsset('https://github.com/file.zip', join(testDir, 'file.zip'))
+
+    expect(mocks.get).toHaveBeenCalledWith(
+      'https://proxy.example/base/https://github.com/file.zip',
+      expect.objectContaining({ responseType: 'arraybuffer' })
+    )
+  })
+})
+
+describe('platform asset mapping', () => {
+  it.each([
+    ['linux', 'ia32', 'mihomo-linux-386'],
+    ['linux', 'armv6', 'mihomo-linux-armv6'],
+    ['linux', 'armv7', 'mihomo-linux-armv7'],
+    ['linux', 'arm64', 'mihomo-linux-arm64'],
+    ['linux', 'x64', 'mihomo-linux-amd64-compatible'],
+    ['win32', 'ia32', 'mihomo-windows-386'],
+    ['win32', 'x64', 'mihomo-windows-amd64-compatible'],
+    ['win32', 'arm64', 'mihomo-windows-arm64'],
+    ['darwin', 'x64', 'mihomo-darwin-amd64-compatible'],
+    ['darwin', 'arm64', 'mihomo-darwin-arm64']
+  ])('maps %s-%s to %s', async (plat, arch, expected) => {
+    const { getMihomoCoreAssetName } = await import('./github')
+
+    expect(getMihomoCoreAssetName(plat, arch)).toBe(expected)
+  })
+
+  it('throws a clear error for unknown platforms', async () => {
+    const { getMihomoCoreAssetName } = await import('./github')
+
+    expect(() => getMihomoCoreAssetName('freebsd', 'x64')).toThrow('Unsupported platform')
   })
 })

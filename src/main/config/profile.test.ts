@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'fs'
 import { globalAgent } from 'https'
 import { tmpdir } from 'os'
 import { createSecureContext } from 'tls'
@@ -13,6 +21,8 @@ import {
   getProfileImportInfo,
   getProfileConfig,
   getProfileItem,
+  getProfileStr,
+  setProfileStr,
   parseProfileContent,
   removeProfileItem,
   saveProfileStr,
@@ -88,6 +98,7 @@ vi.mock('../utils/age', () => ({
   decryptAgeContent: (content: string) => Promise.resolve(content)
 }))
 vi.mock('../utils/dirs', () => ({
+  dataDir: () => testDir,
   mihomoCorePath: () => join(testDir, 'mihomo'),
   mihomoProfileWorkDir: (id: string) => join(testDir, 'work', id),
   mihomoWorkDir: () => join(testDir, 'work'),
@@ -196,6 +207,33 @@ const globalOverride = (id: string) =>
 
 afterEach(() => {
   rmSync(testDir, { recursive: true, force: true })
+})
+
+describe('profile path guards', () => {
+  it('rejects path traversal identifiers', async () => {
+    await expect(getProfileStr('../../etc/passwd')).rejects.toThrow(/Invalid profile ID/)
+    await expect(setProfileStr('../escape', 'content')).rejects.toThrow(/Invalid profile ID/)
+  })
+
+  it('rejects profile symlinks escaping dataDir', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'mihomo-party-profile-outside-'))
+    try {
+      const target = join(outside, 'secret.yaml')
+      writeFileSync(target, 'secret')
+      try {
+        symlinkSync(target, join(testDir, 'profiles', 'escape.yaml'), 'file')
+      } catch {
+        return
+      }
+      await expect(getProfileStr('escape')).rejects.toThrow(/outside the allowed directory/)
+      await expect(setProfileStr('escape', 'changed')).rejects.toThrow(
+        /outside the allowed directory/
+      )
+      expect(readFileSync(target, 'utf8')).toBe('secret')
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('remote profile candidate validation', () => {

@@ -13,7 +13,7 @@ import {
 } from '@heroui/react'
 import { IoMdMore, IoMdRefresh } from 'react-icons/io'
 import dayjs from '@renderer/utils/dayjs'
-import React, { Key, useMemo, useState } from 'react'
+import React, { Key, useEffect, useMemo, useRef, useState } from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
@@ -44,6 +44,7 @@ interface Props {
   removeProfileItem: (id: string) => Promise<boolean | void>
   mutateProfileConfig: () => void
   onPress?: () => Promise<void>
+  onModalOpenChange?: (open: boolean) => void
 }
 
 interface MenuItem {
@@ -87,6 +88,26 @@ const ProfileItem: React.FC<Props> = (props) => {
   const transform = tf ? { x: tf.x, y: tf.y, scaleX: 1, scaleY: 1 } : null
   const [isActuallyDragging, setIsActuallyDragging] = useState(false)
   const [clickStartPos, setClickStartPos] = useState<{ x: number; y: number } | null>(null)
+  const hasOpenPanel = Boolean(
+    openInfoEditor ||
+    openFileEditor ||
+    openRulesEditor ||
+    openTunnelsEditor ||
+    openQrCode ||
+    openLocalNodes ||
+    showDeleteConfirm ||
+    dropdownOpen
+  )
+  const onModalOpenChangeRef = useRef(props.onModalOpenChange)
+  onModalOpenChangeRef.current = props.onModalOpenChange
+  useEffect(() => {
+    onModalOpenChangeRef.current?.(hasOpenPanel)
+  }, [hasOpenPanel])
+  useEffect(() => {
+    return (): void => {
+      onModalOpenChangeRef.current?.(false)
+    }
+  }, [])
 
   const menuItems: MenuItem[] = useMemo(() => {
     const list = [

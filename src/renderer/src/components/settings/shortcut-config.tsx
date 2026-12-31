@@ -156,7 +156,7 @@ const ShortcutConfig: React.FC = () => {
 const ShortcutInput: React.FC<{
   value: string
   action: string
-  patchAppConfig: (value: Partial<IAppConfig>) => Promise<void>
+  patchAppConfig: (value: Partial<IAppConfig>) => Promise<boolean>
 }> = (props) => {
   const { t } = useTranslation()
   const { value, action, patchAppConfig } = props
@@ -225,8 +225,9 @@ const ShortcutInput: React.FC<{
           onPress={async () => {
             try {
               if (await registerShortcut(value, inputValue, action)) {
-                await patchAppConfig({ [action]: inputValue })
-                window.electron.ipcRenderer.send('updateTrayMenu')
+                if (await patchAppConfig({ [action]: inputValue })) {
+                  window.electron.ipcRenderer.send('updateTrayMenu')
+                }
               } else {
                 toast.error(t('common.error.shortcutRegistrationFailed'))
               }

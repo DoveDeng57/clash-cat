@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { McpAgent } from '../../shared/mcp-agents'
 import { importMcpAgent } from './agents'
 import { AgentImportError, updateClaudeConfig, updateCodexConfig } from './agent-config'
+import { supportsSymlinks } from '../../test/fs-capabilities'
 
 const native = vi.hoisted(() => ({
   getPath: vi.fn(),
@@ -303,9 +304,9 @@ describe('Agent import boundaries', () => {
     }
   )
 
-  it.each(['symlink', 'hardlink', 'directory', 'oversized'] as const)(
-    'refuses unsafe config files: %s',
-    async (kind) => {
+  for (const kind of ['symlink', 'hardlink', 'directory', 'oversized'] as const) {
+    const test = kind === 'symlink' && !supportsSymlinks() ? it.skip : it
+    test(`refuses unsafe config files: ${kind}`, async () => {
       const file = join(home, '.claude.json')
       const original = join(home, 'original')
       await writeFile(original, '{}')
@@ -319,8 +320,8 @@ describe('Agent import boundaries', () => {
       }
       expect(await importMcpAgent('claude-code')).toEqual({ status: 'error', code: 'unsafeFile' })
       expect(await readFile(original, 'utf8')).toBe('{}')
-    }
-  )
+    })
+  }
 
   it('serializes concurrent imports without losing unrelated config', async () => {
     await writeFile(join(home, '.claude.json'), '{"account":"owner"}')
