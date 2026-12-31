@@ -106,7 +106,6 @@ vi.mock('../utils/logger', () => ({
     error: vi.fn()
   })
 }))
-vi.mock('../resolve/server', () => ({ subStorePort: 8299 }))
 vi.mock('../core/mihomoApi', () => ({
   mihomoCloseAllConnections: vi.fn(),
   mihomoHotReloadConfig: mocks.hotReload
@@ -612,7 +611,7 @@ describe('subscription TLS', () => {
   it.each([false, true])(
     'offers hybrid and classic groups for metadata and downloads (proxy: %s)',
     async (useProxy) => {
-      const item = { url: 'https://example.test/sub', useProxy, substore: false }
+      const item = { url: 'https://example.test/sub', useProxy }
       await getProfileImportInfo(item)
       await createProfile({ ...item, id: 'remote', type: 'remote' })
 
@@ -650,7 +649,6 @@ describe('remote profile import metadata', () => {
       getProfileImportInfo({
         url: 'https://example.test/sub',
         useProxy: false,
-        substore: false,
         allowFixedInterval: false
       })
     ).resolves.toMatchObject({
@@ -675,7 +673,6 @@ describe('remote profile import metadata', () => {
       getProfileImportInfo({
         url: 'https://example.test/my-profile.yaml',
         useProxy: false,
-        substore: false,
         allowFixedInterval: false
       })
     ).resolves.toMatchObject({
@@ -706,7 +703,6 @@ describe('remote profile import metadata', () => {
       getProfileImportInfo({
         url: 'https://example.test/sub',
         useProxy: false,
-        substore: false,
         allowFixedInterval: false
       })
     ).resolves.toMatchObject({
@@ -742,7 +738,6 @@ describe('remote profile import metadata', () => {
     const info = await getProfileImportInfo({
       url: 'https://example.test/sub',
       useProxy: false,
-      substore: false,
       allowFixedInterval: false
     })
 
@@ -767,7 +762,6 @@ describe('remote profile import metadata', () => {
       getProfileImportInfo({
         url: 'https://example.test/sub',
         useProxy: false,
-        substore: false,
         allowFixedInterval: false,
         userAgent: 'Explicit-UA',
         authToken: 'Bearer explicit-token',
@@ -799,7 +793,6 @@ describe('remote profile import metadata', () => {
     await getProfileImportInfo({
       url: 'https://example.test/sub',
       useProxy: false,
-      substore: false,
       allowFixedInterval: false,
       userAgent: 'Explicit-UA',
       authToken: 'Bearer explicit-token',
@@ -813,29 +806,6 @@ describe('remote profile import metadata', () => {
         Authorization: 'Bearer explicit-token'
       })
     }
-  })
-
-  it('ignores custom request headers for Sub-Store probes', async () => {
-    mocks.axiosHead.mockResolvedValueOnce({
-      status: 200,
-      headers: { 'content-disposition': 'attachment; filename="substore.yaml"' }
-    })
-
-    await getProfileImportInfo({
-      url: 'http://127.0.0.1:38324/download/collection/all2?target=ClashMeta',
-      useProxy: false,
-      substore: true,
-      allowFixedInterval: false,
-      userAgent: 'Explicit-UA',
-      requestHeaders: { 'X-Custom': ['one'] }
-    })
-
-    expect(mocks.axiosHead).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: { 'User-Agent': 'Explicit-UA', 'Accept-Encoding': 'identity' }
-      })
-    )
   })
 
   it('uses the content-disposition filename when creating a profile without a name', async () => {
@@ -879,7 +849,6 @@ describe('remote profile proxy ports (#1572)', () => {
     await getProfileImportInfo({
       url: 'https://example.test/sub',
       useProxy: true,
-      substore: false,
       allowFixedInterval: false
     })
     expect(mocks.axiosHead).toHaveBeenCalledWith(
@@ -903,45 +872,6 @@ describe('remote profile proxy ports (#1572)', () => {
         proxy: { protocol: 'http', host: '127.0.0.1', port: 7892 }
       })
     )
-  })
-})
-
-describe('substore URL resolution (#2339)', () => {
-  const relative = '/download/collection/all2'
-
-  it('resolves a relative Sub-Store path against the Sub-Store port', async () => {
-    const expected = 'http://127.0.0.1:8299/download/collection/all2?target=ClashMeta&noCache=true'
-
-    await getProfileImportInfo({
-      url: relative,
-      useProxy: false,
-      substore: true,
-      allowFixedInterval: false
-    })
-    expect(mocks.axiosHead).toHaveBeenCalledWith(expected, expect.anything())
-
-    await addProfileItem({ type: 'remote', name: 'Sub-Store', substore: true, url: relative })
-    expect(mocks.axiosGet).toHaveBeenCalledWith(expected, expect.anything())
-  })
-
-  it('accepts a full Sub-Store URL instead of throwing Invalid URL', async () => {
-    const full = 'http://127.0.0.1:38324/download/collection/all2?target=ClashMeta'
-    const expected = 'http://127.0.0.1:38324/download/collection/all2?target=ClashMeta&noCache=true'
-
-    await expect(
-      getProfileImportInfo({
-        url: full,
-        useProxy: false,
-        substore: true,
-        allowFixedInterval: false
-      })
-    ).resolves.toMatchObject({ name: 'all2' })
-    expect(mocks.axiosHead).toHaveBeenCalledWith(expected, expect.anything())
-
-    await expect(
-      addProfileItem({ type: 'remote', name: 'Sub-Store', substore: true, url: full })
-    ).resolves.toMatchObject({ substore: true, url: full })
-    expect(mocks.axiosGet).toHaveBeenCalledWith(expected, expect.anything())
   })
 })
 

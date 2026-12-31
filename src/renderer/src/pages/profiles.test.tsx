@@ -11,14 +11,11 @@ const h = vi.hoisted(() => ({
     refCursor: 0,
     mounted: false
   },
-  navigate: vi.fn(),
   toast: { error: vi.fn(), warning: vi.fn() },
   ipc: {
     getFilePath: vi.fn(),
     getLocalConfig: vi.fn(),
     readTextFile: vi.fn(),
-    subStoreCollections: vi.fn(),
-    subStoreSubs: vi.fn(),
     updatePluginProfile: vi.fn()
   },
   pluginFile: {
@@ -32,16 +29,7 @@ const h = vi.hoisted(() => ({
     changeCurrentProfile: vi.fn(),
     mutateProfileConfig: vi.fn()
   },
-  pluginConfig: { mutatePluginConfig: vi.fn() },
-  appConfig: {
-    useSubStore: true,
-    useCustomSubStore: false,
-    customSubStoreUrl: ''
-  },
-  swr: {
-    subs: [] as Array<{ name: string; displayName?: string; tag?: string[]; icon?: string }>,
-    collections: [] as Array<{ name: string; displayName?: string; tag?: string[]; icon?: string }>
-  }
+  pluginConfig: { mutatePluginConfig: vi.fn() }
 }))
 
 vi.mock('react', async (importOriginal) => ({
@@ -74,7 +62,6 @@ vi.mock('@heroui/react', () =>
     [
       'Button',
       'Checkbox',
-      'Chip',
       'Divider',
       'Dropdown',
       'DropdownItem',
@@ -92,18 +79,9 @@ vi.mock('@dnd-kit/core', () => ({
   useSensors: () => []
 }))
 vi.mock('@dnd-kit/sortable', () => ({ SortableContext: 'SortableContext' }))
-vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('swr', () => ({
-  default: (key: unknown) => ({
-    data:
-      key === 'subStoreSubs'
-        ? h.swr.subs
-        : key === 'subStoreCollections'
-          ? h.swr.collections
-          : undefined,
-    mutate: vi.fn()
-  })
+  default: () => ({ data: undefined, mutate: vi.fn() })
 }))
 vi.mock('@renderer/hooks/use-profile-config', () => ({
   useProfileConfig: () => ({
@@ -113,13 +91,6 @@ vi.mock('@renderer/hooks/use-profile-config', () => ({
     removeProfileItem: h.profileConfig.removeProfileItem,
     changeCurrentProfile: h.profileConfig.changeCurrentProfile,
     mutateProfileConfig: h.profileConfig.mutateProfileConfig
-  })
-}))
-vi.mock('@renderer/hooks/use-app-config', () => ({
-  useAppConfig: () => ({
-    appConfig: h.appConfig,
-    mutateAppConfig: vi.fn(),
-    patchAppConfig: vi.fn()
   })
 }))
 vi.mock('@renderer/hooks/use-plugin-config', () => ({
@@ -132,7 +103,6 @@ vi.mock('@renderer/utils/ipc', () => h.ipc)
 vi.mock('@renderer/utils/plugin-file-open', () => h.pluginFile)
 vi.mock('@renderer/components/base/toast', () => ({ toast: h.toast }))
 vi.mock('@renderer/components/base/base-page', () => ({ default: 'BasePage' }))
-vi.mock('@renderer/components/base/substore-icon', () => ({ default: 'SubStoreIcon' }))
 vi.mock('@renderer/components/profiles/profile-item', () => ({ default: 'ProfileItem' }))
 vi.mock('@renderer/components/profiles/edit-info-modal', () => ({ default: 'EditInfoModal' }))
 vi.mock('@renderer/components/plugins/plugin-item', () => ({ default: 'PluginItem' }))
@@ -223,10 +193,6 @@ function dropdownMenu(
   return menu as unknown as ReactElement<{ onAction: (key: string) => Promise<void> | void }>
 }
 
-function subStoreButton(tree: ReactNode): ReactElement<{ isLoading?: boolean }> {
-  return requireElement(tree, 'Button', (element) => element.props.title === 'Sub-Store')
-}
-
 function hasElement(tree: ReactNode, type: string): boolean {
   return elements(tree).some((element) => element.type === type)
 }
@@ -261,11 +227,6 @@ beforeEach(() => {
   h.hooks.refs = []
   h.hooks.effects = []
   h.hooks.mounted = false
-  h.appConfig.useSubStore = true
-  h.appConfig.useCustomSubStore = false
-  h.appConfig.customSubStoreUrl = ''
-  h.swr.subs = []
-  h.swr.collections = []
   h.profileConfig.addProfileItem.mockReset().mockResolvedValue(true)
   h.profileConfig.setProfileConfig.mockReset().mockResolvedValue(true)
   h.profileConfig.removeProfileItem.mockReset().mockResolvedValue(true)
@@ -391,7 +352,7 @@ describe('profiles URL import', () => {
   })
 })
 
-describe('profiles file and Sub-Store imports', () => {
+describe('profiles file imports', () => {
   it.each(['local.yml', 'local.yaml'])(
     'imports dropped %s configs directly without opening EditInfoModal',
     async (fileName) => {
@@ -420,63 +381,6 @@ describe('profiles file and Sub-Store imports', () => {
     const modal = requireElement<{ initialFile?: File }>(tree, 'PluginInstallModal')
     expect(modal.props.initialFile).toBe(file)
     expect(h.profileConfig.addProfileItem).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    {
-      key: 'sub-airport',
-      kind: 'sub' as const,
-      expected: {
-        name: 'Airport Sub',
-        substore: true,
-        type: 'remote',
-        url: '/download/airport',
-        useProxy: false
-      }
-    },
-    {
-      key: 'collection-bundle',
-      kind: 'collection' as const,
-      expected: {
-        name: 'Bundle Collection',
-        substore: true,
-        type: 'remote',
-        url: '/download/collection/bundle',
-        useProxy: false
-      }
-    }
-  ])('imports $kind entries directly without EditInfoModal', async ({ key, expected }) => {
-    h.swr.subs = [{ name: 'airport', displayName: 'Airport Sub', tag: ['main'] }]
-    h.swr.collections = [{ name: 'bundle', displayName: 'Bundle Collection' }]
-    const tree = renderProfiles()
-
-    await dropdownMenu(tree, key).props.onAction(key)
-
-    expect(h.profileConfig.addProfileItem).toHaveBeenCalledExactlyOnceWith(expected)
-    expect(hasElement(renderProfiles(), 'EditInfoModal')).toBe(false)
-  })
-
-  it('shows Sub-Store importing state and ignores repeated actions while in flight', async () => {
-    let finishImport: (value: boolean) => void = () => {}
-    h.profileConfig.addProfileItem.mockReturnValue(
-      new Promise<boolean>((resolve) => {
-        finishImport = resolve
-      })
-    )
-    h.swr.subs = [{ name: 'airport', displayName: 'Airport Sub' }]
-    let tree = renderProfiles()
-
-    const pending = dropdownMenu(tree, 'sub-airport').props.onAction('sub-airport')
-    expect(h.profileConfig.addProfileItem).toHaveBeenCalledTimes(1)
-    tree = renderProfiles()
-    expect(subStoreButton(tree).props.isLoading).toBe(true)
-
-    await dropdownMenu(tree, 'sub-airport').props.onAction('sub-airport')
-    expect(h.profileConfig.addProfileItem).toHaveBeenCalledTimes(1)
-
-    finishImport(true)
-    await pending
-    expect(subStoreButton(renderProfiles()).props.isLoading).toBe(false)
   })
 
   it('imports + -> open local configs directly without opening EditInfoModal', async () => {

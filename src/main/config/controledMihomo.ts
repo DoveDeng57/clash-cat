@@ -175,7 +175,7 @@ export async function patchControledMihomoConfig(
       }
     }
     if (!restarted) {
-      if (hasSmartDistributionPatch) {
+      if (hasSmartDistributionPatch && !options.skipHotPatch) {
         try {
           await mihomoHotReloadConfig()
         } catch (error) {

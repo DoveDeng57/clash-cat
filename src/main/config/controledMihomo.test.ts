@@ -207,4 +207,17 @@ describe('Smart distribution fields hot reload via PUT /configs', () => {
     expect(mocks.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
     expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
   })
+
+  it('does not hot reload when hot patch is skipped', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false)
+
+    await patchControledMihomoConfig(
+      { 'smart-distribution': 'weighted-random' },
+      { skipHotPatch: true }
+    )
+
+    expect(mocks.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(mocks.mihomoHotReloadConfig).not.toHaveBeenCalled()
+    expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
+  })
 })

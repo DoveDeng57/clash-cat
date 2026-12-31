@@ -14,6 +14,7 @@ import {
   Tabs
 } from '@heroui/react'
 import React, { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { createLocalProxyGroup, getLocalProxyGroup, saveLocalProxyGroup } from '@renderer/utils/ipc'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import {
@@ -21,6 +22,12 @@ import {
   type LocalObject,
   type LocalProxyGroupEditor
 } from '../../../../shared/local-config'
+import {
+  SMART_CANDIDATE_COUNT_MAX,
+  SMART_CANDIDATE_COUNT_MIN,
+  isSmartDistribution,
+  normalizeSmartCandidateCount
+} from '../../../../shared/smartDistribution'
 import GroupMembersEditor from './group-members-editor'
 
 interface Props {
@@ -84,9 +91,11 @@ const strings = (value: unknown): string[] =>
 
 const GroupEditorModal: React.FC<Props> = (props) => {
   const { name, onClose, onSaved } = props
+  const { t } = useTranslation()
   const { appConfig } = useAppConfig()
   const [data, setData] = useState<LocalProxyGroupEditor>()
   const [values, setValues] = useState<LocalObject>({})
+  const [candidateCountInput, setCandidateCountInput] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -97,6 +106,8 @@ const GroupEditorModal: React.FC<Props> = (props) => {
         if (!active) return
         setData(data)
         setValues(structuredClone(data.group))
+        const candidateCount = data.group['candidate-count']
+        setCandidateCountInput(candidateCount !== undefined ? String(candidateCount) : '')
       })
       .catch((error) => {
         if (active) setError(String(error))
@@ -174,6 +185,20 @@ const GroupEditorModal: React.FC<Props> = (props) => {
       const group: LocalObject = { ...values, name: String(values.name || '').trim(), type }
       if (nameError) throw new Error(nameError)
       if (!fallbackOptions.includes(String(group['empty-fallback']))) delete group['empty-fallback']
+      if (type === 'smart') {
+        const raw = candidateCountInput.trim()
+        if (!raw) {
+          delete group['candidate-count']
+        } else {
+          group['candidate-count'] = normalizeSmartCandidateCount(raw)
+        }
+        if (typeof group.distribution === 'string' && !isSmartDistribution(group.distribution)) {
+          delete group.distribution
+        }
+      } else {
+        delete group.distribution
+        delete group['candidate-count']
+      }
       for (const [key, label] of numberFields) {
         if (group[key] === undefined) continue
         const number = Number(group[key])
@@ -305,47 +330,64 @@ const GroupEditorModal: React.FC<Props> = (props) => {
                         <>
                           <Select
                             size="sm"
-                            label="节点分配方式"
+                            label={t('mihomo.smartDistribution')}
+                            disallowEmptySelection
                             selectedKeys={[
-                              typeof values['distribution'] === 'string'
+                              typeof values['distribution'] === 'string' &&
+                              isSmartDistribution(values['distribution'])
                                 ? values['distribution']
                                 : 'inherit'
                             ]}
                             onSelectionChange={(keys) => {
-                              const value = String(Array.from(keys)[0])
-                              set('distribution', value === 'inherit' ? undefined : value)
+                              const selected = Array.from(keys)[0]
+                              if (!selected) return
+                              const value = String(selected)
+                              set(
+                                'distribution',
+                                value === 'inherit'
+                                  ? undefined
+                                  : isSmartDistribution(value)
+                                    ? value
+                                    : undefined
+                              )
                             }}
                           >
-                            <SelectItem key="inherit">跟随全局</SelectItem>
-                            <SelectItem key="sticky">固定</SelectItem>
-                            <SelectItem key="weighted-random">随机</SelectItem>
-                            <SelectItem key="weighted-round-robin">轮询</SelectItem>
+                            <SelectItem key="inherit">
+                              {t('mihomo.smartDistribution.inherit')}
+                            </SelectItem>
+                            <SelectItem key="sticky">
+                              {t('mihomo.smartDistribution.sticky')}
+                            </SelectItem>
+                            <SelectItem key="weighted-random">
+                              {t('mihomo.smartDistribution.weightedRandom')}
+                            </SelectItem>
+                            <SelectItem key="weighted-round-robin">
+                              {t('mihomo.smartDistribution.weightedRoundRobin')}
+                            </SelectItem>
                           </Select>
                           <Input
                             size="sm"
                             type="number"
-                            min={1}
-                            max={10}
-                            label="备选节点数"
-                            placeholder="跟随全局"
-                            value={
-                              values['candidate-count'] !== undefined
-                                ? String(values['candidate-count'])
-                                : ''
-                            }
+                            min={SMART_CANDIDATE_COUNT_MIN}
+                            max={SMART_CANDIDATE_COUNT_MAX}
+                            label={t('mihomo.smartCandidateCount')}
+                            placeholder={t('mihomo.smartDistribution.inherit')}
+                            value={candidateCountInput}
                             onValueChange={(v) => {
-                              const num = parseInt(v)
-                              if (Number.isNaN(num)) return
-                              set('candidate-count', num)
+                              if (!/^\d*$/.test(v)) return
+                              setCandidateCountInput(v)
+                              if (!v) set('candidate-count', undefined)
+                              else set('candidate-count', parseInt(v, 10))
                             }}
                             onBlur={(e) => {
-                              if (!e.target.value.trim()) {
+                              const raw = e.target.value.trim()
+                              if (!raw) {
+                                setCandidateCountInput('')
                                 set('candidate-count', undefined)
                                 return
                               }
-                              let num = parseInt(e.target.value)
-                              if (Number.isNaN(num)) num = 3
-                              num = Math.min(10, Math.max(1, num))
+                              const num = normalizeSmartCandidateCount(raw)
+                              setCandidateCountInput(String(num))
                               set('candidate-count', num)
                             }}
                           />

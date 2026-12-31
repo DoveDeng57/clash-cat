@@ -18,13 +18,12 @@ import {
 } from './core/manager'
 import { createTray } from './resolve/tray'
 import { watchMenuBarAppearance } from './resolve/menuBarAppearance'
-import { init, initBasic, showErrorBoxAsync, startSubStoreServices } from './utils/init'
+import { init, initBasic, showErrorBoxAsync } from './utils/init'
 import { initShortcut } from './resolve/shortcut'
 import { initProfileUpdater } from './core/profileUpdater'
 import { startMonitor } from './resolve/trafficMonitor'
 import { showFloatingWindow } from './resolve/floatingWindow'
 import { logger, createLogger } from './utils/logger'
-import { initWebdavBackupScheduler } from './resolve/backup'
 import {
   createWindow,
   mainWindow,
@@ -340,9 +339,6 @@ app
               initProfileUpdater().catch((e) =>
                 mainLogger.warn('Failed to init profile updater', e)
               ),
-              initWebdavBackupScheduler().catch((e) =>
-                mainLogger.warn('Failed to init webdav backup scheduler', e)
-              ),
               checkAdminRestartForTun().catch((e) =>
                 mainLogger.warn('Failed admin-restart-for-tun follow-up', e)
               )
@@ -382,12 +378,6 @@ app
     const queuedLaunchTargets = pendingLaunchTargets
     pendingLaunchTargets = []
     queuedLaunchTargets.forEach(queueLaunchTarget)
-
-    void startupSafetyPromise
-      .then(async (canContinue) => {
-        if (canContinue) await startSubStoreServices()
-      })
-      .catch((e) => mainLogger.warn('Failed to start sub-store services', e))
 
     const { showFloatingWindow: showFloating = false, disableTray = false } = appConfig
     const uiTasks: Promise<void>[] = [initShortcut()]

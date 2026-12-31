@@ -78,13 +78,7 @@ interface IpcApi {
   getProfileImportInfo: (
     item: Pick<
       IProfileItem,
-      | 'url'
-      | 'useProxy'
-      | 'userAgent'
-      | 'authToken'
-      | 'substore'
-      | 'allowFixedInterval'
-      | 'updateTimeout'
+      'url' | 'useProxy' | 'userAgent' | 'authToken' | 'allowFixedInterval' | 'updateTimeout'
     > & { requestHeaders?: Record<string, string[]> }
   ) => Promise<Partial<IProfileItem>>
   setProfileStr: (id: string, str: string) => Promise<void>
@@ -215,33 +209,8 @@ interface IpcApi {
   installSpecificMihomoCore: (version: string) => Promise<void>
   clearMihomoVersionCache: () => Promise<void>
   // Backup
-  webdavBackup: () => Promise<boolean>
-  webdavRestore: (filename: string) => Promise<void>
-  listWebdavBackups: () => Promise<string[]>
-  webdavDelete: (filename: string) => Promise<void>
-  reinitWebdavBackupScheduler: () => Promise<void>
   exportLocalBackup: () => Promise<boolean>
   importLocalBackup: () => Promise<boolean>
-  // SubStore
-  startSubStoreFrontendServer: () => Promise<void>
-  stopSubStoreFrontendServer: () => Promise<void>
-  startSubStoreBackendServer: () => Promise<void>
-  stopSubStoreBackendServer: () => Promise<void>
-  ensureSubStoreServices: () => Promise<{
-    backendPort?: number
-    frontendPort?: number
-  }>
-  downloadSubStore: () => Promise<void>
-  subStorePort: () => Promise<number>
-  subStoreFrontendPort: () => Promise<number>
-  subStoreSubs: () => Promise<ISubStoreSub[]>
-  subStoreCollections: () => Promise<ISubStoreSub[]>
-  shouldUseSubStoreNativeView: () => Promise<boolean>
-  showSubStoreView: (
-    url: string,
-    bounds: { x: number; y: number; width: number; height: number }
-  ) => Promise<boolean>
-  hideSubStoreView: () => Promise<void>
   // Theme
   resolveThemes: () => Promise<{ key: string; label: string; content: string }[]>
   fetchThemes: () => Promise<void>
@@ -420,27 +389,8 @@ export const {
   installSpecificMihomoCore,
   clearMihomoVersionCache,
   // Backup
-  webdavBackup,
-  webdavRestore,
-  listWebdavBackups,
-  webdavDelete,
-  reinitWebdavBackupScheduler,
   exportLocalBackup,
   importLocalBackup,
-  // SubStore
-  startSubStoreFrontendServer,
-  stopSubStoreFrontendServer,
-  startSubStoreBackendServer,
-  stopSubStoreBackendServer,
-  ensureSubStoreServices,
-  downloadSubStore,
-  subStorePort,
-  subStoreFrontendPort,
-  subStoreSubs,
-  subStoreCollections,
-  shouldUseSubStoreNativeView,
-  showSubStoreView,
-  hideSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,

@@ -58,20 +58,6 @@ import {
   convertMrsRuleset
 } from '../config'
 import {
-  startSubStoreFrontendServer,
-  startSubStoreBackendServer,
-  stopSubStoreFrontendServer,
-  stopSubStoreBackendServer,
-  downloadSubStore,
-  subStoreFrontendPort,
-  subStorePort
-} from '../resolve/server'
-import {
-  shouldUseSubStoreNativeView,
-  showSubStoreView,
-  hideSubStoreView
-} from '../resolve/substoreView'
-import {
   quitWithoutCore,
   restartCore,
   grantTunPermissions,
@@ -100,15 +86,7 @@ import {
 import { getRuntimeConfig, getRuntimeConfigStr } from '../core/factory'
 import { setControlDns, takeDnsOverrideAutoDisabledNotice } from '../core/dnsOverrideGuard'
 import { getSmartModelStatus, downloadSmartModel } from '../core/smartModel'
-import {
-  listWebdavBackups,
-  webdavBackup,
-  webdavDelete,
-  webdavRestore,
-  exportLocalBackup,
-  importLocalBackup,
-  reinitScheduler
-} from '../resolve/backup'
+import { exportLocalBackup, importLocalBackup } from '../resolve/backup'
 import { getInterfaces } from '../sys/interface'
 import {
   closeTrayIcon,
@@ -128,7 +106,6 @@ import {
   resolveThemes,
   writeTheme
 } from '../resolve/theme'
-import { subStoreCollections, subStoreSubs } from '../core/subStoreApi'
 import { exportGistAgeSecretKey, generateGistAgeKeyPair, getGistUrl } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
 import {
@@ -178,7 +155,6 @@ import { getAppInfo } from './app-info'
 import { logDir, rulePath } from './dirs'
 import { installMihomoCore, getGitHubTags, clearVersionCache } from './github'
 import { atomicWriteFile } from './safeFile'
-import { startSubStoreServices } from './init'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AsyncFn = (...args: any[]) => Promise<any>
@@ -393,24 +369,8 @@ const asyncHandlers: Record<string, AsyncFn> = {
   installSpecificMihomoCore,
   clearMihomoVersionCache,
   // Backup
-  webdavBackup,
-  webdavRestore,
-  listWebdavBackups,
-  webdavDelete,
-  reinitWebdavBackupScheduler: reinitScheduler,
   exportLocalBackup,
   importLocalBackup,
-  // SubStore
-  startSubStoreFrontendServer,
-  stopSubStoreFrontendServer,
-  startSubStoreBackendServer,
-  stopSubStoreBackendServer,
-  ensureSubStoreServices: startSubStoreServices,
-  downloadSubStore,
-  subStoreSubs,
-  subStoreCollections,
-  shouldUseSubStoreNativeView,
-  showSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,
@@ -459,9 +419,6 @@ const syncHandlers: Record<string, SyncFn> = {
   setNativeTheme,
   getVersion: () => app.getVersion(),
   platform: () => process.platform,
-  subStorePort: () => subStorePort,
-  subStoreFrontendPort: () => subStoreFrontendPort,
-  hideSubStoreView,
   updateTrayIconImmediate,
   showMainWindow,
   closeMainWindow,

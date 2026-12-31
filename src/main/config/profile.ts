@@ -13,7 +13,6 @@ import axios, { AxiosResponse } from 'axios'
 import { parse, stringify } from '../utils/yaml'
 import { defaultProfile } from '../utils/template'
 import { decryptAgeContent } from '../utils/age'
-import { subStorePort } from '../resolve/server'
 import { localProxyPorts } from '../utils/localProxyPorts'
 import { mihomoCloseAllConnections, mihomoHotReloadConfig } from '../core/mihomoApi'
 import { checkProfileConfig, restartCore, type CheckProfileOptions } from '../core/manager'
@@ -298,7 +297,7 @@ export async function addProfileItem(
       ? await getProfileStr(previous.id)
       : undefined
   let providerOptions = sourceOptions?.providerOptions
-  if (item.type === 'remote' && !item.substore && !providerOptions && previous?.nodeSource) {
+  if (item.type === 'remote' && !providerOptions && previous?.nodeSource) {
     const { getLocalConfig } = await import('../local/service')
     const draft = await getLocalConfig(previous.nodeSource.localProfileId)
     providerOptions = findProfileSource(draft, previous)?.providerOptions
@@ -478,7 +477,6 @@ interface FetchOptions {
   authToken?: string
   requestHeaders?: Record<string, string[]>
   timeout: number
-  substore: boolean
   maxAliasCount?: number
 }
 
@@ -545,29 +543,10 @@ function parsedProfileSummary(parsed: Record<string, unknown>): string {
   })
 }
 
-function buildSubStoreUrl(
-  rawUrl: string,
-  useProxy: boolean | undefined,
-  mixedPort: number
-): string {
-  const trimmed = rawUrl.trim()
-  if (!isHttpUrl(trimmed) && !subStorePort) throw new Error('Sub-Store service is not running')
-  const urlObj = isHttpUrl(trimmed)
-    ? new URL(trimmed)
-    : new URL(trimmed, `http://127.0.0.1:${subStorePort}`)
-  urlObj.searchParams.set('target', 'ClashMeta')
-  urlObj.searchParams.set('noCache', 'true')
-  if (useProxy && mixedPort !== 0) {
-    urlObj.searchParams.set('proxy', `http://127.0.0.1:${mixedPort}`)
-  }
-  return urlObj.toString()
-}
-
 async function fetchAndValidateSubscription(options: FetchOptions): Promise<FetchResult> {
-  const { url, useProxy, mixedPort, userAgent, authToken, timeout, substore, maxAliasCount } =
-    options
+  const { url, useProxy, mixedPort, userAgent, authToken, timeout, maxAliasCount } = options
   const redactedUrl = redactSubscriptionUrl(url)
-  const fetchMode = substore ? 'substore' : useProxy ? 'proxy' : 'direct'
+  const fetchMode = useProxy ? 'proxy' : 'direct'
 
   const headers: Record<string, string | string[]> = {
     ...options.requestHeaders,
@@ -580,7 +559,7 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
     `Fetching remote profile url=${redactedUrl} mode=${fetchMode} timeout=${timeout}ms auth=${authToken ? 'yes' : 'no'}`
   )
 
-  let requestUrl = url
+  const requestUrl = url
   let proxy:
     | {
         protocol: 'http'
@@ -589,9 +568,7 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
       }
     | false = false
 
-  if (substore) {
-    requestUrl = buildSubStoreUrl(url, useProxy, mixedPort)
-  } else if (useProxy && mixedPort !== 0) {
+  if (useProxy && mixedPort !== 0) {
     proxy = { protocol: 'http', host: '127.0.0.1', port: mixedPort }
   }
 
@@ -676,7 +653,6 @@ export async function createProfile(
     home: item.home,
     extra: item.extra,
     customHome: normalizeCustomHome(item.customHome),
-    substore: item.substore || false,
     interval: item.interval || 0,
     override: item.override || [],
     useProxy: item.useProxy || false,
@@ -701,7 +677,7 @@ export async function createProfile(
   await profileLogger.info(
     `Creating/updating remote profile id=${id} name=${newItem.name} url=${redactSubscriptionUrl(
       profileUrl
-    )} useProxy=${newItem.useProxy} substore=${newItem.substore}`
+    )} useProxy=${newItem.useProxy}`
   )
   const dedupKey = `${id}::${profileUrl}`
   const existing = inflightRemoteFetches.get(dedupKey)
@@ -720,10 +696,9 @@ export async function createProfile(
         ? newItem.updateTimeout * 1000
         : subscriptionTimeout
 
-    const requestHeaders =
-      !newItem.substore && providerOptions
-        ? normalizeLocalProviderOptions(providerOptions).header
-        : undefined
+    const requestHeaders = providerOptions
+      ? normalizeLocalProviderOptions(providerOptions).header
+      : undefined
     const baseOptions: Omit<FetchOptions, 'useProxy' | 'timeout'> = {
       requestHeaders: requestHeaders as FetchOptions['requestHeaders'],
       url: profileUrl,
@@ -731,7 +706,6 @@ export async function createProfile(
       userAgent: item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`,
       ageSecretKey: newItem.ageSecretKey,
       authToken: item.authToken,
-      substore: newItem.substore || false,
       maxAliasCount: yamlMaxAliasCount
     }
 
@@ -739,7 +713,7 @@ export async function createProfile(
       fetchAndValidateSubscription({ ...baseOptions, useProxy, timeout })
 
     let result: FetchResult
-    if (newItem.useProxy || newItem.substore) {
+    if (newItem.useProxy) {
       result = await fetchSub(Boolean(newItem.useProxy), userItemTimeoutMs)
     } else {
       try {
@@ -803,13 +777,7 @@ export async function createProfile(
 export async function getProfileImportInfo(
   item: Pick<
     IProfileItem,
-    | 'url'
-    | 'useProxy'
-    | 'userAgent'
-    | 'authToken'
-    | 'substore'
-    | 'allowFixedInterval'
-    | 'updateTimeout'
+    'url' | 'useProxy' | 'userAgent' | 'authToken' | 'allowFixedInterval' | 'updateTimeout'
   > & { requestHeaders?: Record<string, string[]> }
 ): Promise<Partial<IProfileItem>> {
   if (!item.url) return {}
@@ -830,7 +798,7 @@ export async function getProfileImportInfo(
     // Fall back to a direct request when the controlled config is unavailable.
   }
   const headers: Record<string, string | string[]> = {}
-  if (!item.substore && item.requestHeaders) {
+  if (item.requestHeaders) {
     try {
       const customHeaders = normalizeLocalProviderOptions({ header: item.requestHeaders })
         .header as Record<string, string[]> | undefined
@@ -843,7 +811,7 @@ export async function getProfileImportInfo(
     item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`
   headers['Accept-Encoding'] = 'identity'
   if (item.authToken) headers.Authorization = item.authToken
-  let requestUrl = item.url
+  const requestUrl = item.url
   let proxy:
     | {
         protocol: 'http'
@@ -851,13 +819,7 @@ export async function getProfileImportInfo(
         port: number
       }
     | false = false
-  if (item.substore) {
-    try {
-      requestUrl = buildSubStoreUrl(item.url, item.useProxy, mixedPort)
-    } catch {
-      return fallbackName ? { name: fallbackName } : {}
-    }
-  } else if (item.useProxy && mixedPort !== 0) {
+  if (item.useProxy && mixedPort !== 0) {
     proxy = { protocol: 'http', host: '127.0.0.1', port: mixedPort }
   }
   const timeout =
@@ -877,7 +839,7 @@ export async function getProfileImportInfo(
   try {
     response = await request(proxy)
   } catch {
-    if (!proxy && !item.substore && mixedPort !== 0) {
+    if (!proxy && mixedPort !== 0) {
       try {
         responseProxy = { protocol: 'http', host: '127.0.0.1', port: mixedPort }
         response = await request(responseProxy)
@@ -888,12 +850,7 @@ export async function getProfileImportInfo(
       return fallbackName ? { name: fallbackName } : {}
     }
   }
-  if (
-    (response.status < 200 || response.status >= 300) &&
-    !proxy &&
-    !item.substore &&
-    mixedPort !== 0
-  ) {
+  if ((response.status < 200 || response.status >= 300) && !proxy && mixedPort !== 0) {
     try {
       responseProxy = { protocol: 'http', host: '127.0.0.1', port: mixedPort }
       response = await request(responseProxy)

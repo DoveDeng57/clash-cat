@@ -1,16 +1,10 @@
-import { mkdir, rm, readdir, cp, stat, rename } from 'fs/promises'
+import { mkdir, rm, readdir, cp, stat } from 'fs/promises'
 import { existsSync } from 'fs'
 import { exec, execFile } from 'child_process'
 import { promisify } from 'util'
 import path from 'path'
 import { app, dialog } from 'electron'
-import {
-  startPacServer,
-  startSubStoreBackendServer,
-  startSubStoreFrontendServer,
-  subStorePort,
-  subStoreFrontendPort
-} from '../resolve/server'
+import { startPacServer } from '../resolve/server'
 import { triggerSysProxy } from '../sys/sysproxy'
 import { cleanupLegacyAutoRun } from '../sys/autoRun'
 import {
@@ -40,6 +34,7 @@ import {
   controledMihomoConfigPath,
   dataDir,
   logDir,
+  mihomoProfileWorkDir,
   mihomoTestDir,
   mihomoWorkDir,
   overrideConfigPath,
@@ -49,23 +44,16 @@ import {
   profilesDir,
   resourcesFilesDir,
   rulesDir,
-  subStoreDir,
   themesDir
 } from './dirs'
 import { initLogger } from './logger'
 import { atomicWriteFile } from './safeFile'
+import { isHttpUrl } from './url'
 
 let isInitBasicCompleted = false
 let isRuntimeFilesCompleted = false
 let initBasicPromise: Promise<void> | null = null
 let runtimeFilesPromise: Promise<void> | null = null
-let subStoreServicesPromise: Promise<SubStoreServicePorts> | null = null
-let subStoreServicesStarted = false
-
-interface SubStoreServicePorts {
-  backendPort?: number
-  frontendPort?: number
-}
 
 function errorTitle(titleKey: string): string {
   try {
@@ -138,8 +126,7 @@ async function initDirs(): Promise<void> {
     rulesDir(),
     mihomoWorkDir(),
     logDir(),
-    mihomoTestDir(),
-    subStoreDir()
+    mihomoTestDir()
   ]
 
   await Promise.all(
@@ -276,14 +263,6 @@ async function initFiles(): Promise<void> {
     {
       name: 'BundleMRS.7z',
       targetDirs: [mihomoWorkDir(), mihomoTestDir()]
-    },
-    {
-      name: 'sub-store.bundle.cjs',
-      targetDirs: [mihomoWorkDir()]
-    },
-    {
-      name: 'sub-store-frontend',
-      targetDirs: [mihomoWorkDir()]
     }
   ]
 
@@ -331,24 +310,88 @@ async function cleanup(): Promise<void> {
   await Promise.all([...cacheCleanup, ...logCleanup, cleanupLegacyAutoRun().catch(() => {})])
 }
 
-async function migrateSubStoreFiles(): Promise<void> {
-  const oldJsPath = path.join(mihomoWorkDir(), 'sub-store.bundle.js')
-  const newCjsPath = path.join(mihomoWorkDir(), 'sub-store.bundle.cjs')
+const RETIRED_APP_CONFIG_KEYS = [
+  'useSubStore',
+  'subStoreHost',
+  'subStoreBackendSyncCron',
+  'subStoreBackendDownloadCron',
+  'subStoreBackendUploadCron',
+  'useCustomSubStore',
+  'useProxyInSubStore',
+  'customSubStoreUrl',
+  'substoreCardStatus',
+  'webdavUrl',
+  'webdavDir',
+  'webdavUsername',
+  'webdavPassword',
+  'webdavMaxBackups',
+  'webdavBackupCron',
+  'webdavIgnoreCert'
+] as const
 
-  if (existsSync(oldJsPath) && !existsSync(newCjsPath)) {
-    try {
-      await rename(oldJsPath, newCjsPath)
-    } catch (error) {
-      await initLogger.error('Failed to rename sub-store.bundle.js to sub-store.bundle.cjs', error)
-    }
-  }
+function isRetiredProfileItem(item: IProfileItem): boolean {
+  if ((item as IProfileItem & { substore?: unknown }).substore === true) return true
+  return (
+    item.type === 'remote' &&
+    typeof item.url === 'string' &&
+    item.url.trim() !== '' &&
+    !isHttpUrl(item.url)
+  )
 }
 
-// 迁移：添加 substore 到侧边栏
-async function migrateSiderOrder(): Promise<void> {
-  const { siderOrder = [], useSubStore = true } = await getAppConfig()
-  if (useSubStore && !siderOrder.includes('substore')) {
-    await patchAppConfig({ siderOrder: [...siderOrder, 'substore'] })
+// 迁移：移除旧版内置 Sub-Store 订阅（相对 URL 或带 substore 标记）及其关联的本地源
+async function migrateRetiredProfiles(): Promise<void> {
+  const { getProfileConfig, updateProfileConfig } = await import('../config/profile')
+  const config = await getProfileConfig(true)
+  const retired = config.items.filter(isRetiredProfileItem)
+  if (retired.length === 0) return
+
+  const { removeLocalSource } = await import('../local/service')
+  for (const item of retired) {
+    try {
+      await removeLocalSource(item.id)
+    } catch (error) {
+      await initLogger.warn(`Failed to clean local source for retired profile ${item.id}`, error)
+    }
+    for (const target of [profilePath(item.id), mihomoProfileWorkDir(item.id)]) {
+      if (!existsSync(target)) continue
+      try {
+        await rm(target, { recursive: true, force: true })
+      } catch (error) {
+        await initLogger.warn(`Failed to remove retired profile file ${target}`, error)
+      }
+    }
+  }
+
+  const removedIds = new Set(retired.map((item) => item.id))
+  await updateProfileConfig((current) => {
+    current.items = current.items.filter((item) => !removedIds.has(item.id))
+    for (const entry of current.items) {
+      if (entry.nodeSource && typeof entry.nodeSource === 'object') {
+        if (removedIds.has(entry.nodeSource.localProfileId)) delete entry.nodeSource
+      }
+    }
+    if (current.current && removedIds.has(current.current)) {
+      current.current = current.items[0]?.id
+    }
+    return current
+  })
+}
+
+// 迁移：移除已下线的 Sub-Store 与 WebDAV 备份配置
+async function migrateRemoveRetiredFeatures(): Promise<void> {
+  const config = await getAppConfig()
+  const record = config as unknown as Record<string, unknown>
+  const patch: Partial<IAppConfig> = {}
+  const patchRecord = patch as unknown as Record<string, unknown>
+  for (const key of RETIRED_APP_CONFIG_KEYS) {
+    if (key in record) patchRecord[key] = undefined
+  }
+  if (Array.isArray(config.siderOrder) && config.siderOrder.includes('substore')) {
+    patch.siderOrder = config.siderOrder.filter((key) => key !== 'substore')
+  }
+  if (Object.keys(patch).length > 0) {
+    await patchAppConfig(patch)
   }
 }
 
@@ -430,12 +473,13 @@ async function migrateMihomoConfig(): Promise<void> {
 async function migration(): Promise<void> {
   const { migrateLocalProfiles } = await import('../local/migration')
   await migrateLocalProfiles()
+  await migrateRetiredProfiles()
   await Promise.all([
-    migrateSiderOrder(),
     migrateAppTheme(),
     migrateEnvType(),
     migrateTraySettings(),
     migrateRemovePassword(),
+    migrateRemoveRetiredFeatures(),
     migrateMihomoConfig()
   ])
 }
@@ -460,7 +504,6 @@ export async function initBasic(): Promise<void> {
     await initDirs()
     await initConfig()
     await migration()
-    await migrateSubStoreFiles()
 
     isInitBasicCompleted = true
   })()
@@ -512,27 +555,4 @@ export async function init(): Promise<void> {
 
   await Promise.all(initTasks)
   initDeeplink()
-}
-
-export async function startSubStoreServices(): Promise<SubStoreServicePorts> {
-  if (subStoreServicesStarted) {
-    return { backendPort: subStorePort, frontendPort: subStoreFrontendPort }
-  }
-  if (subStoreServicesPromise) return subStoreServicesPromise
-
-  subStoreServicesPromise = (async () => {
-    await ensureRuntimeFiles()
-    await Promise.all([startSubStoreFrontendServer(), startSubStoreBackendServer()])
-    subStoreServicesStarted = true
-    return {
-      backendPort: subStorePort,
-      frontendPort: subStoreFrontendPort
-    }
-  })()
-
-  try {
-    return await subStoreServicesPromise
-  } finally {
-    subStoreServicesPromise = null
-  }
 }

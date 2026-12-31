@@ -41,7 +41,6 @@ import {
   requestTunPermissions,
   restartCore,
   showErrorDialog,
-  startSubStoreBackendServer,
   triggerSysProxy,
   fetchMihomoTags,
   installSpecificMihomoCore,
@@ -63,7 +62,8 @@ import {
   SMART_DEFAULT_CANDIDATE_COUNT,
   SMART_CANDIDATE_COUNT_MIN,
   SMART_CANDIDATE_COUNT_MAX,
-  isSmartDistribution
+  isSmartDistribution,
+  normalizeSmartCandidateCount
 } from '../../../shared/smartDistribution'
 
 const CoreMap = {
@@ -181,6 +181,11 @@ const Mihomo: React.FC = () => {
   const [authenticationInput, setAuthenticationInput] = useState(authentication)
   const [skipAuthPrefixesInput, setSkipAuthPrefixesInput] = useState(skipAuthPrefixes)
   const [lgbmUrlInput, setLgbmUrlInput] = useState(lgbmUrl)
+  const [smartCandidateCountInput, setSmartCandidateCountInput] = useState(
+    String(smartCandidateCount)
+  )
+  const [smartCollectorSizeInput, setSmartCollectorSizeInput] = useState(String(smartCollectorSize))
+  const [lgbmUpdateIntervalInput, setLgbmUpdateIntervalInput] = useState(String(lgbmUpdateInterval))
   const [upgrading, setUpgrading] = useState(false)
   const [lanOpen, setLanOpen] = useState(false)
   const { isOpen, onOpen, onClose } = useDisclosure()
@@ -193,6 +198,62 @@ const Mihomo: React.FC = () => {
 
   // 生成随机端口 (范围 1024-65535)
   const generateRandomPort = () => Math.floor(Math.random() * (65535 - 1024 + 1)) + 1024
+
+  useEffect(() => {
+    setSmartCandidateCountInput(String(smartCandidateCount))
+  }, [smartCandidateCount])
+
+  useEffect(() => {
+    setSmartCollectorSizeInput(String(smartCollectorSize))
+  }, [smartCollectorSize])
+
+  useEffect(() => {
+    setLgbmUpdateIntervalInput(String(lgbmUpdateInterval))
+  }, [lgbmUpdateInterval])
+
+  const commitSmartCandidateCount = (raw: string): void => {
+    const num = normalizeSmartCandidateCount(raw)
+    setSmartCandidateCountInput(String(num))
+    if (num !== smartCandidateCount) {
+      void patchControledMihomoConfig({ 'smart-candidate-count': num }).catch((e) => {
+        setSmartCandidateCountInput(String(smartCandidateCount))
+        toast.error(String(e))
+      })
+    }
+  }
+
+  const commitSmartCollectorSize = async (raw: string): Promise<void> => {
+    let num = parseInt(raw, 10)
+    if (Number.isNaN(num)) num = 100
+    if (num < 1) num = 1
+    setSmartCollectorSizeInput(String(num))
+    if (num === smartCollectorSize) return
+    try {
+      await patchAppConfig({ smartCollectorSize: num })
+    } catch (e) {
+      setSmartCollectorSizeInput(String(smartCollectorSize))
+      toast.error(String(e))
+      return
+    }
+    try {
+      await mihomoHotReloadConfig()
+    } catch (e) {
+      toast.error(String(e))
+    }
+  }
+
+  const commitLgbmUpdateInterval = (raw: string): void => {
+    let num = parseInt(raw, 10)
+    if (Number.isNaN(num)) num = lgbmUpdateInterval
+    if (num < 1) num = 1
+    setLgbmUpdateIntervalInput(String(num))
+    if (num !== lgbmUpdateInterval) {
+      void patchControledMihomoConfig({ 'lgbm-update-interval': num }).catch((e) => {
+        setLgbmUpdateIntervalInput(String(lgbmUpdateInterval))
+        toast.error(String(e))
+      })
+    }
+  }
 
   useEffect(() => {
     setEnableExternalUi(externalUi === 'ui')
@@ -621,19 +682,18 @@ const Mihomo: React.FC = () => {
                       size="sm"
                       className="w-25"
                       type="number"
-                      value={smartCollectorSize.toString()}
-                      onValueChange={async (v: string) => {
-                        const num = parseInt(v)
-                        if (!isNaN(num)) {
-                          await patchAppConfig({ smartCollectorSize: num })
-                        }
+                      min={1}
+                      value={smartCollectorSizeInput}
+                      onValueChange={(v: string) => {
+                        if (/^\d*$/.test(v)) setSmartCollectorSizeInput(v)
                       }}
-                      onBlur={async (e) => {
-                        let num = parseInt(e.target.value)
-                        if (isNaN(num)) num = 100
-                        if (num < 1) num = 1
-                        await patchAppConfig({ smartCollectorSize: num })
-                        await mihomoHotReloadConfig()
+                      onBlur={(e) => {
+                        void commitSmartCollectorSize(e.target.value)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          ;(e.target as HTMLInputElement).blur()
+                        }
                       }}
                     />
                     <span className="text-default-500">MB</span>
@@ -648,8 +708,11 @@ const Mihomo: React.FC = () => {
                     selectedKeys={[smartDistribution]}
                     onSelectionChange={(keys) => {
                       const value = String(Array.from(keys)[0])
-                      if (isSmartDistribution(value) && value !== smartDistribution)
-                        patchControledMihomoConfig({ 'smart-distribution': value })
+                      if (isSmartDistribution(value) && value !== smartDistribution) {
+                        void patchControledMihomoConfig({ 'smart-distribution': value }).catch(
+                          (e) => toast.error(String(e))
+                        )
+                      }
                     }}
                   >
                     <SelectItem key="sticky">{t('mihomo.smartDistribution.sticky')}</SelectItem>
@@ -669,21 +732,15 @@ const Mihomo: React.FC = () => {
                     type="number"
                     min={SMART_CANDIDATE_COUNT_MIN}
                     max={SMART_CANDIDATE_COUNT_MAX}
-                    value={smartCandidateCount.toString()}
+                    value={smartCandidateCountInput}
                     onValueChange={(v) => {
-                      const num = parseInt(v)
-                      if (Number.isNaN(num)) return
-                      patchControledMihomoConfig({ 'smart-candidate-count': num })
+                      if (/^\d*$/.test(v)) setSmartCandidateCountInput(v)
                     }}
-                    onBlur={(e) => {
-                      let num = parseInt(e.target.value)
-                      if (Number.isNaN(num)) num = SMART_DEFAULT_CANDIDATE_COUNT
-                      num = Math.min(
-                        SMART_CANDIDATE_COUNT_MAX,
-                        Math.max(SMART_CANDIDATE_COUNT_MIN, num)
-                      )
-                      if (num !== smartCandidateCount)
-                        patchControledMihomoConfig({ 'smart-candidate-count': num })
+                    onBlur={(e) => commitSmartCandidateCount(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        ;(e.target as HTMLInputElement).blur()
+                      }
                     }}
                   />
                 </SettingItem>
@@ -719,11 +776,16 @@ const Mihomo: React.FC = () => {
                       size="sm"
                       className="w-25"
                       type="number"
-                      value={lgbmUpdateInterval.toString()}
+                      min={1}
+                      value={lgbmUpdateIntervalInput}
                       onValueChange={(v) => {
-                        const num = parseInt(v)
-                        if (Number.isNaN(num)) return
-                        patchControledMihomoConfig({ 'lgbm-update-interval': num })
+                        if (/^\d*$/.test(v)) setLgbmUpdateIntervalInput(v)
+                      }}
+                      onBlur={(e) => commitLgbmUpdateInterval(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          ;(e.target as HTMLInputElement).blur()
+                        }
                       }}
                     />
                   </SettingItem>
@@ -775,7 +837,6 @@ const Mihomo: React.FC = () => {
                   className="mr-2"
                   onPress={async () => {
                     await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
-                    await startSubStoreBackendServer()
                     if (sysProxy?.enable) {
                       triggerSysProxy(true)
                     }

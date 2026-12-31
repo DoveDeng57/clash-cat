@@ -4,8 +4,8 @@ import { parse, stringify } from '../utils/yaml'
 import { cloneLocal } from './clone'
 import { readLocalGroups } from './groups'
 
-export function canUseHttpProvider(item: Pick<IProfileItem, 'type' | 'substore' | 'url'>): boolean {
-  return item.type === 'remote' && !item.substore && isHttpUrl(item.url)
+export function canUseHttpProvider(item: Pick<IProfileItem, 'type' | 'url'>): boolean {
+  return item.type === 'remote' && isHttpUrl(item.url)
 }
 
 // Resolve linked subscriptions at compile time; profile files remain the only node store.

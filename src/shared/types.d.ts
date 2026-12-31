@@ -15,7 +15,6 @@ type SiderCardKey =
   | 'dns'
   | 'sniff'
   | 'log'
-  | 'substore'
   | 'network'
   | 'usage'
 type NetworkInfoCardKey = 'ip' | 'topology' | 'latency'
@@ -340,7 +339,6 @@ interface IAppConfig {
   resourceCardStatus?: CardStatus
   ruleCardStatus?: CardStatus
   sniffCardStatus?: CardStatus
-  substoreCardStatus?: CardStatus
   sysproxyCardStatus?: CardStatus
   tunCardStatus?: CardStatus
   usageCardStatus?: CardStatus
@@ -348,20 +346,12 @@ interface IAppConfig {
   gistAgeEncrypt?: boolean
   gistAgeRecipient?: string
   gistAgeSecretKey?: string
-  useSubStore: boolean
-  subStoreHost?: string
-  subStoreBackendSyncCron?: string
-  subStoreBackendDownloadCron?: string
-  subStoreBackendUploadCron?: string
   autoQuitWithoutCore?: boolean
   autoQuitWithoutCoreDelay?: number
   autoQuitWithoutCoreMode?: 'core' | 'tray'
-  useCustomSubStore?: boolean
-  useProxyInSubStore?: boolean
   pluginUseProxy?: boolean // 新装插件默认路由模式：true → proxy（安全保证降级），false → auto
   mihomoCpuPriority?: Priority
   coreStartupMode?: 'log' | 'post-up'
-  customSubStoreUrl?: string
   diffWorkDir?: boolean
   autoSetDNS?: boolean
   originDNS?: string
@@ -410,13 +400,6 @@ interface IAppConfig {
   customTrayIcons?: ICustomTrayIcons
   trayProxyGroupStyle?: 'default' | 'submenu'
   disableAnimations?: boolean
-  webdavUrl?: string
-  webdavDir?: string
-  webdavUsername?: string
-  webdavPassword?: string
-  webdavMaxBackups?: number
-  webdavBackupCron?: string
-  webdavIgnoreCert?: boolean
   useNameserverPolicy: boolean
   nameserverPolicy: { [key: string]: string | string[] }
   showWindowShortcut?: string
@@ -625,7 +608,6 @@ interface IProfileItem {
   override?: string[]
   useProxy?: boolean
   extra?: ISubscriptionUserInfo
-  substore?: boolean
   allowFixedInterval?: boolean
   autoUpdate?: boolean
   authToken?: string
@@ -633,13 +615,6 @@ interface IProfileItem {
   ageSecretKey?: string
   updateTimeout?: number
   pluginId?: string
-}
-
-interface ISubStoreSub {
-  name: string
-  displayName?: string
-  icon?: string
-  tag?: string[]
 }
 
 interface IPluginProvider {

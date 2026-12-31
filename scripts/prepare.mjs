@@ -435,40 +435,11 @@ const resolve7zip = () =>
     file: '7za.exe',
     downloadURL: `https://github.com/develar/7zip-bin/raw/master/win/${arch}/7za.exe`
   })
-const resolveSubstore = () =>
-  resolveResource({
-    file: 'sub-store.bundle.cjs',
-    downloadURL:
-      'https://github.com/sub-store-org/Sub-Store/releases/latest/download/sub-store.bundle.js'
-  })
 const resolveHelper = () =>
   resolveResource({
     file: 'party.mihomo.helper',
     downloadURL: `https://github.com/mihomo-party-org/mihomo-party-helper/releases/download/${arch}/party.mihomo.helper`
   })
-const resolveSubstoreFrontend = async () => {
-  const tempDir = path.join(TEMP_DIR, 'substore-frontend')
-  const tempZip = path.join(tempDir, 'dist.zip')
-  fs.mkdirSync(tempDir, { recursive: true })
-  try {
-    await downloadFile(
-      'https://github.com/sub-store-org/Sub-Store-Front-End/releases/latest/download/dist.zip',
-      tempZip
-    )
-    const zip = new AdmZip(tempZip)
-    const resDir = path.join(cwd, 'extra', 'files')
-    const extractedDistPath = path.join(resDir, 'dist')
-    const targetPath = path.join(resDir, 'sub-store-frontend')
-    fs.rmSync(extractedDistPath, { recursive: true, force: true })
-    fs.rmSync(targetPath, { recursive: true, force: true })
-    zip.extractAllTo(resDir, true)
-    fs.renameSync(extractedDistPath, targetPath)
-
-    console.log(`[INFO]: sub-store-frontend finished`)
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true })
-  }
-}
 const resolveFont = async () => {
   const targetPath = path.join(cwd, 'src', 'renderer', 'src', 'assets', 'NotoColorEmoji.ttf')
 
@@ -526,16 +497,6 @@ const tasks = [
     func: resolveMonitor,
     retry: 5,
     winOnly: true
-  },
-  {
-    name: 'substore',
-    func: resolveSubstore,
-    retry: 5
-  },
-  {
-    name: 'substorefrontend',
-    func: resolveSubstoreFrontend,
-    retry: 5
   },
   {
     name: '7zip',

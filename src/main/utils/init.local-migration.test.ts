@@ -33,11 +33,7 @@ vi.mock('sysproxy-rs', () => ({
 }))
 
 vi.mock('../resolve/server', () => ({
-  startPacServer: vi.fn(),
-  startSubStoreBackendServer: vi.fn(),
-  startSubStoreFrontendServer: vi.fn(),
-  subStorePort: () => 0,
-  subStoreFrontendPort: () => 0
+  startPacServer: vi.fn()
 }))
 
 vi.mock('../sys/sysproxy', () => ({ triggerSysProxy: vi.fn() }))
@@ -71,7 +67,6 @@ function seedLegacyData(): void {
           useProxy: false,
           allowFixedInterval: false,
           autoUpdate: false,
-          substore: false,
           updated: 1
         }
       ]
@@ -169,6 +164,93 @@ describe('local migration', () => {
     const profileConfig = yaml.parse(readFileSync(path.join(dataDir, 'profile.yaml'), 'utf-8'))
     expect(profileConfig.items.some((item: { id?: string }) => item.id === 'local')).toBe(false)
     expect(profileConfig.current).toBeUndefined()
+  })
+
+  it('removes retired Sub-Store and WebDAV settings and the stale sider entry', async () => {
+    writeFileSync(
+      path.join(dataDir, 'config.yaml'),
+      yaml.stringify({
+        core: 'mihomo',
+        useSubStore: true,
+        subStoreHost: '0.0.0.0',
+        useCustomSubStore: true,
+        customSubStoreUrl: 'http://127.0.0.1:38324',
+        substoreCardStatus: 'col-span-2',
+        webdavUrl: 'https://dav.example.test',
+        webdavPassword: 'secret',
+        webdavBackupCron: '0 3 * * *',
+        siderOrder: ['proxy', 'substore', 'log']
+      })
+    )
+    writeFileSync(path.join(dataDir, 'profile.yaml'), yaml.stringify({ items: [] }))
+
+    const { initBasic } = await import('./init')
+    await initBasic()
+
+    const appConfig = yaml.parse(readFileSync(path.join(dataDir, 'config.yaml'), 'utf-8'))
+    for (const key of [
+      'useSubStore',
+      'subStoreHost',
+      'useCustomSubStore',
+      'customSubStoreUrl',
+      'substoreCardStatus',
+      'webdavUrl',
+      'webdavPassword',
+      'webdavBackupCron'
+    ]) {
+      expect(appConfig[key]).toBeUndefined()
+    }
+    expect(appConfig.siderOrder).toEqual(['proxy', 'log'])
+  })
+
+  it('removes retired Sub-Store profiles and selects the next usable profile', async () => {
+    writeFileSync(path.join(dataDir, 'config.yaml'), yaml.stringify({ core: 'mihomo' }))
+    writeFileSync(
+      path.join(dataDir, 'profile.yaml'),
+      yaml.stringify({
+        current: 'legacy-substore',
+        items: [
+          {
+            id: 'legacy-substore',
+            type: 'remote',
+            name: 'Legacy SubStore',
+            url: '/download/collection/all2',
+            substore: true,
+            updated: 1
+          },
+          {
+            id: 'relative-remote',
+            type: 'remote',
+            name: 'Relative Remote',
+            url: '/download/airport',
+            updated: 1
+          },
+          {
+            id: 'normal-remote',
+            type: 'remote',
+            name: 'Normal Remote',
+            url: 'https://example.test/sub',
+            updated: 1
+          }
+        ]
+      })
+    )
+    for (const id of ['legacy-substore', 'relative-remote', 'normal-remote']) {
+      writeFileSync(path.join(dataDir, 'profiles', `${id}.yaml`), 'proxies: []\n')
+    }
+    mkdirSync(path.join(dataDir, 'work', 'legacy-substore'), { recursive: true })
+    writeFileSync(path.join(dataDir, 'work', 'legacy-substore', 'config.yaml'), 'mode: rule\n')
+
+    const { initBasic } = await import('./init')
+    await initBasic()
+
+    const profileConfig = yaml.parse(readFileSync(path.join(dataDir, 'profile.yaml'), 'utf-8'))
+    expect(profileConfig.items.map((item: { id: string }) => item.id)).toEqual(['normal-remote'])
+    expect(profileConfig.current).toBe('normal-remote')
+    expect(existsSync(path.join(dataDir, 'profiles', 'legacy-substore.yaml'))).toBe(false)
+    expect(existsSync(path.join(dataDir, 'profiles', 'relative-remote.yaml'))).toBe(false)
+    expect(existsSync(path.join(dataDir, 'profiles', 'normal-remote.yaml'))).toBe(true)
+    expect(existsSync(path.join(dataDir, 'work', 'legacy-substore'))).toBe(false)
   })
 
   it('keeps the original YAML and active selection when a local profile is already migrated', async () => {

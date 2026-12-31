@@ -131,8 +131,7 @@ beforeEach(() => {
     mcpAllowWrites: false,
     mcpToken: 'mcp-secret',
     core: 'mihomo',
-    sysProxy: { enable: true, password: 'proxy-secret' },
-    webdavPassword: 'webdav-secret'
+    sysProxy: { enable: true, password: 'proxy-secret' }
   }
   profileConfig = { current: 'remote', items: [{ ...remoteProfile }, { ...localProfile }] }
   backend.getAppConfig.mockImplementation(async () => appConfig)
@@ -276,7 +275,6 @@ describe('explicit MCP tools and security boundary', () => {
         'proxy-secret',
         'node-secret',
         'core-secret',
-        'webdav-secret',
         'path-secret',
         'private-token',
         'user:password'

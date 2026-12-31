@@ -1,7 +1,6 @@
 import {
   Button,
   Checkbox,
-  Chip,
   Divider,
   Dropdown,
   DropdownItem,
@@ -16,18 +15,10 @@ import PluginItem from '@renderer/components/plugins/plugin-item'
 import PluginInstallModal from '@renderer/components/plugins/plugin-install-modal'
 import EditInfoModal from '@renderer/components/profiles/edit-info-modal'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
-import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { usePluginConfig } from '@renderer/hooks/use-plugin-config'
-import {
-  getFilePath,
-  getLocalConfig,
-  readTextFile,
-  subStoreCollections,
-  subStoreSubs,
-  updatePluginProfile
-} from '@renderer/utils/ipc'
+import { getFilePath, getLocalConfig, readTextFile, updatePluginProfile } from '@renderer/utils/ipc'
 import type { KeyboardEvent } from 'react'
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MdContentPaste } from 'react-icons/md'
 import { TbPuzzle } from 'react-icons/tb'
 import {
@@ -41,13 +32,10 @@ import {
 import { SortableContext } from '@dnd-kit/sortable'
 import { FaPlus } from 'react-icons/fa6'
 import { IoMdRefresh } from 'react-icons/io'
-import SubStoreIcon from '@renderer/components/base/substore-icon'
 import useSWR from 'swr'
-import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { subscribePluginFile, takePendingPluginFile } from '@renderer/utils/plugin-file-open'
 import { findProfileSource } from '../../../shared/profile-source'
-import { DEFAULT_USE_SUB_STORE } from '../../../shared/appConfig'
 
 const Profiles: React.FC = () => {
   const { t } = useTranslation()
@@ -59,24 +47,15 @@ const Profiles: React.FC = () => {
     changeCurrentProfile,
     mutateProfileConfig
   } = useProfileConfig()
-  const { appConfig } = useAppConfig()
-  const {
-    useSubStore = DEFAULT_USE_SUB_STORE,
-    useCustomSubStore = false,
-    customSubStoreUrl = ''
-  } = appConfig || {}
   const { current, items = [] } = profileConfig || {}
-  const navigate = useNavigate()
   const [sortedItems, setSortedItems] = useState(items)
   const [useProxy, setUseProxy] = useState(false)
   const [importItem, setImportItem] = useState<Partial<IProfileItem> | null>(null)
-  const [subStoreImporting, setSubStoreImporting] = useState(false)
   const [updating, setUpdating] = useState(false)
   const [fileOver, setFileOver] = useState(false)
   const [url, setUrl] = useState('')
   const [importing, setImporting] = useState(false)
   const importingRef = useRef(false)
-  const subStoreImportingRef = useRef(false)
   const addProfileItemRef = useRef(addProfileItem)
   const [, setNow] = useState(new Date())
   const { pluginConfig, mutatePluginConfig } = usePluginConfig()
@@ -120,99 +99,6 @@ const Profiles: React.FC = () => {
   const [pluginDropSeq, setPluginDropSeq] = useState(0)
   const isUrlEmpty = url.trim() === ''
   const sensors = useSensors(useSensor(PointerSensor))
-  const { data: subs = [], mutate: mutateSubs } = useSWR(
-    useSubStore ? 'subStoreSubs' : undefined,
-    useSubStore ? subStoreSubs : (): undefined => {}
-  )
-  const { data: collections = [], mutate: mutateCollections } = useSWR(
-    useSubStore ? 'subStoreCollections' : undefined,
-    useSubStore ? subStoreCollections : (): undefined => {}
-  )
-  const subStoreMenuItems = useMemo(() => {
-    const items: { icon?: ReactNode; key: string; children: ReactNode; divider: boolean }[] = [
-      {
-        key: 'open-substore',
-        children: t('profiles.substore.visit'),
-        icon: <SubStoreIcon className="text-lg" />,
-        divider:
-          (Boolean(subs) && subs.length > 0) || (Boolean(collections) && collections.length > 0)
-      }
-    ]
-    if (subs) {
-      subs.forEach((sub, index) => {
-        items.push({
-          key: `sub-${sub.name}`,
-          children: (
-            <div className="flex justify-between">
-              <div>{sub.displayName || sub.name}</div>
-              <div>
-                {sub.tag?.map((tag) => {
-                  return (
-                    <Chip key={tag} size="sm" className="ml-1" radius="sm">
-                      {tag}
-                    </Chip>
-                  )
-                })}
-              </div>
-            </div>
-          ),
-          icon: sub.icon ? <img src={sub.icon} className="h-4.5 w-4.5" /> : null,
-          divider: index === subs.length - 1 && Boolean(collections) && collections.length > 0
-        })
-      })
-    }
-    if (collections) {
-      collections.forEach((sub) => {
-        items.push({
-          key: `collection-${sub.name}`,
-          children: (
-            <div className="flex justify-between">
-              <div>{sub.displayName || sub.name}</div>
-              <div>
-                {sub.tag?.map((tag) => {
-                  return (
-                    <Chip key={tag} size="sm" className="ml-1" radius="sm">
-                      {tag}
-                    </Chip>
-                  )
-                })}
-              </div>
-            </div>
-          ),
-          icon: sub.icon ? <img src={sub.icon} className="h-4.5 w-4.5" /> : null,
-          divider: false
-        })
-      })
-    }
-    return items
-  }, [subs, collections, t])
-  const importSubStoreEntry = async (kind: 'sub' | 'collection', name: string): Promise<void> => {
-    if (subStoreImportingRef.current) return
-    subStoreImportingRef.current = true
-    setSubStoreImporting(true)
-    try {
-      const entry =
-        kind === 'sub'
-          ? subs.find((sub) => sub.name === name)
-          : collections.find((collection) => collection.name === name)
-      const path = kind === 'collection' ? `collection/${name}` : name
-      const item: Partial<IProfileItem> = {
-        name: entry?.displayName || entry?.name || '',
-        substore: !useCustomSubStore,
-        type: 'remote',
-        url: useCustomSubStore
-          ? `${customSubStoreUrl}/download/${path}?target=ClashMeta`
-          : `/download/${path}`,
-        useProxy
-      }
-      await addProfileItem(item)
-    } catch (e) {
-      toast.error(String(e))
-    } finally {
-      subStoreImportingRef.current = false
-      setSubStoreImporting(false)
-    }
-  }
   const handleImport = async (): Promise<void> => {
     if (importingRef.current) return
     const trimmedUrl = url.trim()
@@ -445,50 +331,6 @@ const Profiles: React.FC = () => {
             >
               {t('profiles.import')}
             </Button>
-            {useSubStore && (
-              <Dropdown
-                onOpenChange={() => {
-                  mutateSubs()
-                  mutateCollections()
-                }}
-              >
-                <DropdownTrigger>
-                  <Button
-                    isLoading={subStoreImporting}
-                    title="Sub-Store"
-                    className="substore-import"
-                    size="sm"
-                    isIconOnly
-                    color="primary"
-                  >
-                    <SubStoreIcon className="text-lg" />
-                  </Button>
-                </DropdownTrigger>
-                <DropdownMenu
-                  className="max-h-[calc(100vh-200px)] overflow-y-auto"
-                  onAction={async (key) => {
-                    const action = key.toString()
-                    if (action === 'open-substore') {
-                      navigate('/substore')
-                    } else if (action.startsWith('sub-')) {
-                      await importSubStoreEntry('sub', action.replace('sub-', ''))
-                    } else if (action.startsWith('collection-')) {
-                      await importSubStoreEntry('collection', action.replace('collection-', ''))
-                    }
-                  }}
-                >
-                  {subStoreMenuItems.map((item) => (
-                    <DropdownItem
-                      startContent={item?.icon}
-                      key={item.key}
-                      showDivider={item.divider}
-                    >
-                      {item.children}
-                    </DropdownItem>
-                  ))}
-                </DropdownMenu>
-              </Dropdown>
-            )}
             <Dropdown>
               <DropdownTrigger>
                 <Button className="new-profile" size="sm" isIconOnly color="primary">
